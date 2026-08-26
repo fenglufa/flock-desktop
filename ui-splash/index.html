@@ -22,7 +22,10 @@
         <label for="api-key">DeepSeek API Key</label>
         <input id="api-key" type="password" autocomplete="off" placeholder="sk-…" />
         <p class="hint">Key 仅保存在本机钥匙串，不会上传。</p>
-        <button type="submit" class="btn btn-primary">保存并启动</button>
+        <div class="wizard-actions">
+          <button type="submit" class="btn btn-primary">保存并启动</button>
+          <button type="button" id="skip-key" class="btn">稍后设置</button>
+        </div>
       </form>
 
       <div id="actions" class="actions" hidden>

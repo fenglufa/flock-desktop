@@ -160,6 +160,7 @@ pub fn run() {
             commands::runtime_status,
             commands::retry_start,
             commands::set_api_key,
+            commands::start_dsh,
             commands::open_log_dir,
             commands::quit_app
         ])

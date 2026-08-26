@@ -108,6 +108,13 @@
       }
       // 成功则 supervisor 会发出 starting/ready 事件。
     });
+    // 「稍后设置」：不填 key，直接启动 dsh（dsh web 会提供它自己的 key 引导）。
+    document.getElementById("skip-key").addEventListener("click", function () {
+      setStatus("正在启动运行时…");
+      setDetail("可稍后在设置中配置 API Key。");
+      showKeyWizard(false);
+      invoke("start_dsh");
+    });
 
     if (tauri && tauri.event && typeof tauri.event.listen === "function") {
       try {

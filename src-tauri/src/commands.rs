@@ -45,6 +45,18 @@ pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String
     }
 }
 
+/// Start the runtime without an API key ("稍后设置"). dsh web provides its own
+/// key onboarding so the user can configure it later.
+#[tauri::command]
+pub fn start_dsh(state: State<'_, AppState>) -> Result<(), String> {
+    match with_supervisor(&state, |sup| {
+        sup.start_without_key();
+    }) {
+        Some(()) => Ok(()),
+        None => Err("supervisor not initialized".to_string()),
+    }
+}
+
 /// Open the logs directory in the platform file manager.
 #[tauri::command]
 pub fn open_log_dir(_app: AppHandle, paths: State<'_, AppPaths>) -> Result<(), String> {

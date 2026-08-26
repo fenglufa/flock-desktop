@@ -119,6 +119,22 @@ impl Supervisor {
         self.start_worker();
     }
 
+    /// Start the runtime even without an API key ("稍后设置"). dsh web will
+    /// present its own key onboarding, letting the user configure later. Only
+    /// spawns if nothing is already running.
+    pub fn start_without_key(&self) {
+        {
+            let status = self.status.lock().unwrap();
+            if matches!(
+                status.phase,
+                RuntimePhase::Starting | RuntimePhase::Ready | RuntimePhase::Stopping
+            ) {
+                return;
+            }
+        }
+        self.start_worker();
+    }
+
     /// Retry from Degraded or after setting the key. Clears the failure counter
     /// so a fixed config can recover immediately.
     pub fn retry(&self) {
