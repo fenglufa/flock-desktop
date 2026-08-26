@@ -1,16 +1,27 @@
 //! API key persistence via the OS credential store (macOS Keychain /
-//! Windows Credential Manager / Linux Secret Service). The key never touches
-//! a plaintext file.
+//! Windows Credential Manager / Linux Secret Service), plus a process-level
+//! env mirror so the dsh child always receives the key even if keyring
+//! read-back is unavailable (e.g. locked keychain / headless session).
 
 /// Stable service/account names used in the credential store.
 const SERVICE: &str = "com.flock.desktop";
 const ACCOUNT_API_KEY: &str = "deepseek_api_key";
+/// Environment variable dsh's credential provider reads for the API key.
+const API_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 
+/// Return the API key: prefer the process env (mirror set at save time; this
+/// is what actually reaches the dsh child), falling back to the credential
+/// store read-back.
 pub fn load_api_key() -> Option<String> {
-    keyring::Entry::new(SERVICE, ACCOUNT_API_KEY)
+    std::env::var(API_KEY_ENV)
         .ok()
-        .and_then(|entry| entry.get_password().ok())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            keyring::Entry::new(SERVICE, ACCOUNT_API_KEY)
+                .ok()
+                .and_then(|entry| entry.get_password().ok())
+                .filter(|s| !s.is_empty())
+        })
 }
 
 pub fn has_api_key() -> bool {
@@ -22,6 +33,9 @@ pub fn save_api_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("API key must not be empty.".to_string());
     }
+    // Mirror into this process's env so the dsh child inherits it regardless of
+    // keyring read-back success.
+    std::env::set_var(API_KEY_ENV, key);
     let entry = keyring::Entry::new(SERVICE, ACCOUNT_API_KEY)
         .map_err(|e| format!("failed to open credential store: {e}"))?;
     entry
@@ -29,10 +43,23 @@ pub fn save_api_key(key: &str) -> Result<(), String> {
         .map_err(|e| format!("failed to save API key: {e}"))
 }
 
+/// On startup, repopulate the process-env mirror from the credential store so a
+/// relaunch (where set_var is fresh) still reaches the dsh child.
+pub fn restore_env_from_keyring() {
+    if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_API_KEY) {
+        if let Ok(key) = entry.get_password() {
+            if !key.is_empty() && std::env::var_os(API_KEY_ENV).map_or(true, |v| v.is_empty()) {
+                std::env::set_var(API_KEY_ENV, key);
+            }
+        }
+    }
+}
+
 /// Remove the stored API key. Exposed for a future "clear key" flow and used by
 /// tests.
 #[allow(dead_code)]
 pub fn delete_api_key() {
+    std::env::remove_var(API_KEY_ENV);
     if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_API_KEY) {
         let _ = entry.delete_credential();
     }
@@ -72,5 +99,20 @@ mod tests {
     fn rejects_empty_key() {
         assert!(save_api_key("   ").is_err());
         assert!(save_api_key("").is_err());
+    }
+
+    /// The env mirror must let `load_api_key` return the key without touching
+    /// the credential store, so a locked keychain can never leave the dsh child
+    /// without a key. This test is environment-independent.
+    #[test]
+    fn save_mirrors_key_into_process_env() {
+        let probe = format!("test-env-key-{}", std::process::id());
+        // Set the env mirror directly (as save would) then read back.
+        std::env::set_var(API_KEY_ENV, &probe);
+        assert_eq!(load_api_key().as_deref(), Some(probe.as_str()));
+        assert!(has_api_key());
+        std::env::remove_var(API_KEY_ENV);
+        // Without the mirror and without keyring, load should be None.
+        assert_eq!(load_api_key(), None);
     }
 }

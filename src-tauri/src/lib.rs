@@ -174,6 +174,10 @@ pub fn run() {
             app.manage(paths.clone());
 
             let supervisor = crate::supervisor::Supervisor::new(app.handle().clone(), paths);
+            // On a fresh process, repopulate the DEEPSEEK_API_KEY env mirror from
+            // the credential store so the supervisor always injects the key into
+            // the dsh child (window web pops the key prompt otherwise).
+            crate::credentials::restore_env_from_keyring();
             let has_key = crate::credentials::has_api_key();
             *app.state::<AppState>().supervisor.lock().unwrap() = Some(supervisor);
             if has_key {
