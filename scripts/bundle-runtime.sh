@@ -42,8 +42,14 @@ node_dsh_version() {
 }
 
 try_reuse() {
+  # $1 is a node_modules-style directory that directly contains `@deepseek-ai/`.
   [ -f "$1/@deepseek-ai/dsh/lib/bin.js" ] || return 1
-  [ -f "$1/@deepseek-ai/dsh-web-frontend/dist/index.html" ] || return 1
+  # The web frontend may be a flat sibling, or nested inside the dsh package's
+  # own node_modules (npm global/nested install layout). Accept either.
+  if [ ! -f "$1/@deepseek-ai/dsh-web-frontend/dist/index.html" ] \
+     && [ ! -f "$1/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html" ]; then
+    return 1
+  fi
   local actual
   actual="$(node_dsh_version "$1")"
   if [ -z "$actual" ]; then
