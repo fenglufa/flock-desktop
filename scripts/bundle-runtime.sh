@@ -32,16 +32,25 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 NODE_BIN="$(node -e 'process.stdout.write(process.execPath)')"
 
+# A cached install is only reusable when it is the exact pinned version, so the
+# bundled runtime and pin-dsh-version.txt always agree (reproducibility, PRD
+# §8.4). Mismatched caches fall through to a clean `npm install` of the pin.
 find_existing_node_modules() {
   if [ -n "$DSH_NODE_MODULES" ] && [ -f "$DSH_NODE_MODULES/@deepseek-ai/dsh/lib/bin.js" ]; then
-    echo "$DSH_NODE_MODULES"
-    return 0
+    if [ "$(node -p "require('$DSH_NODE_MODULES/@deepseek-ai/dsh/package.json').version")" = "$DSH_VERSION" ]; then
+      echo "$DSH_NODE_MODULES"
+      return 0
+    fi
+    echo "note: DSH_NODE_MODULES is v$(node -p "require('$DSH_NODE_MODULES/@deepseek-ai/dsh/package.json').version") (need $DSH_VERSION); ignoring." >&2
+    return 1
   fi
   for d in "$HOME"/.npm/_npx/*/node_modules; do
     if [ -f "$d/@deepseek-ai/dsh/lib/bin.js" ] \
        && [ -f "$d/@deepseek-ai/dsh-web-frontend/dist/index.html" ]; then
-      echo "$d"
-      return 0
+      if [ "$(node -p "require('$d/@deepseek-ai/dsh/package.json').version")" = "$DSH_VERSION" ]; then
+        echo "$d"
+        return 0
+      fi
     fi
   done
   return 1
