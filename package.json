@@ -1,0 +1,19 @@
+{
+  "name": "flock-desktop",
+  "version": "0.1.0",
+  "description": "Flock — a local-first human & agent collaboration workspace (stage A: desktop runtime shell)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icon": "tauri icon assets/icon-source.png",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

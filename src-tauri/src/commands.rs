@@ -1,0 +1,88 @@
+//! Tauri commands exposed to the UI (PRD attachment §9).
+
+use tauri::{AppHandle, State};
+
+use crate::credentials;
+use crate::paths::AppPaths;
+use crate::state::AppState;
+use crate::supervisor::{RuntimeStatus, Supervisor};
+
+/// Run `f` with the supervisor guard held (if the supervisor is set).
+fn with_supervisor<T>(
+    state: &State<'_, AppState>,
+    f: impl FnOnce(&Supervisor) -> T,
+) -> Option<T> {
+    let guard = state.supervisor.lock().unwrap();
+    guard.as_ref().map(f)
+}
+
+/// Current runtime status (also delivered via events).
+#[tauri::command]
+pub fn runtime_status(state: State<'_, AppState>) -> RuntimeStatus {
+    with_supervisor(&state, |sup| sup.status()).unwrap_or_default()
+}
+
+/// Retry from Degraded (or after setting the API key).
+#[tauri::command]
+pub fn retry_start(state: State<'_, AppState>) -> Result<(), String> {
+    match with_supervisor(&state, |sup| {
+        sup.retry();
+    }) {
+        Some(()) => Ok(()),
+        None => Err("supervisor not initialized".to_string()),
+    }
+}
+
+/// Save the API key and (re)start the runtime.
+#[tauri::command]
+pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    credentials::save_api_key(&key)?;
+    match with_supervisor(&state, |sup| {
+        sup.retry();
+    }) {
+        Some(()) => Ok(()),
+        None => Err("supervisor not initialized".to_string()),
+    }
+}
+
+/// Open the logs directory in the platform file manager.
+#[tauri::command]
+pub fn open_log_dir(_app: AppHandle, paths: State<'_, AppPaths>) -> Result<(), String> {
+    let dir = paths.logs_dir.clone();
+    open_in_directory(&dir)
+}
+
+/// Fully quit: stop the runtime then exit the app.
+#[tauri::command]
+pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    with_supervisor(&state, |sup| sup.stop());
+    app.exit(0);
+    Ok(())
+}
+
+/// Cross-platform "reveal directory" (Finder / Explorer / xdg-open).
+fn open_in_directory(dir: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let _ = Command::new("open").arg(dir).status();
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        let _ = Command::new("explorer").arg(dir).status();
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::process::Command;
+        let _ = Command::new("xdg-open").arg(dir).status();
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        Err("unsupported platform".to_string())
+    }
+}

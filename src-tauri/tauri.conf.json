@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Flock",
+  "version": "0.1.0",
+  "identifier": "com.flock.desktop",
+  "build": {
+    "frontendDist": "../ui-splash"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Flock",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 760,
+        "minHeight": 520,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../resources/runtime": "runtime"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "Flock desktop runtime",
+    "longDescription": "Flock is a local-first human & agent collaboration workspace. Stage A ships the desktop runtime shell: it runs the DeepSeek Harness (DSH) backend locally and wraps the official dsh web UI in a native window with a menu bar, tray, and crash recovery."
+  }
+}

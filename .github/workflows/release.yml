@@ -1,0 +1,164 @@
+name: release
+
+# Builds the Flock desktop app for macOS (Apple Silicon) and Windows (x64),
+# runs a clean-machine runtime smoke test, and publishes the installers to a
+# GitHub Release when a `v*` tag is pushed.
+#
+# Stage A publishes plain installers only — no in-app updater, no Aliyun OSS,
+# no signing/notarization (those are forward milestones per the PRD §13.5).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            rust_target: aarch64-apple-darwin
+            friendly_os: macOS
+          - os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            friendly_os: Windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify desktop version matches release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "package.json version ($VERSION) does not match tag ($TAG)" >&2
+            exit 1
+          fi
+
+      - name: Stage self-contained runtime
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ./scripts/bundle-runtime.sh
+          else
+            # Windows: stage node.exe + a win32-native install of the pinned dsh.
+            mkdir -p resources/runtime
+            cp "$(node -e 'process.stdout.write(process.execPath)')" resources/runtime/node.exe
+            mkdir -p resources/runtime/dsh && cd resources/runtime/dsh
+            npm init -y >/dev/null 2>&1
+            npm install "@deepseek-ai/dsh@$(cat ../../scripts/pin-dsh-version.txt)"
+            cd ../../../..
+            echo "$(cat scripts/pin-dsh-version.txt)" > resources/runtime/pin-dsh-version.txt
+          fi
+
+      - name: Build Tauri app
+        shell: bash
+        run: npm run build
+
+      - name: Run Windows smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer was not produced" }
+          try {
+            ./scripts/windows-smoke.ps1 -InstallerPath $installer.FullName
+          } catch {
+            $message = $_.Exception.Message.Replace("`r", " ").Replace("`n", " ")
+            Write-Output "::error title=Windows runtime smoke test failed::$message"
+            Get-ChildItem "$env:RUNNER_TEMP/flock-windows-smoke" -File -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "===== $($_.Name) ====="; Get-Content $_.FullName }
+            throw
+          }
+
+      - name: Upload Windows smoke diagnostics
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-smoke-diagnostics
+          path: ${{ runner.temp }}/flock-windows-smoke
+          if-no-files-found: warn
+
+      - name: Run macOS smoke test
+        if: runner.os == 'macOS'
+        shell: bash
+        run: ./scripts/macos-smoke.sh "src-tauri/target/release/bundle/macos/Flock.app"
+
+      - name: Upload macOS smoke diagnostics
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v5
+        with:
+          name: macos-smoke-diagnostics
+          path: ${{ runner.temp }}/flock-macos-smoke
+          if-no-files-found: warn
+
+      - name: Collect and rename release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          BUNDLE="src-tauri/target/release/bundle"
+          mkdir -p dist-assets
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            (cd "$BUNDLE/macos" && ditto -c -k "Flock.app" \
+              "$OLDPWD/dist-assets/Flock_${VERSION}_aarch64.app.zip")
+            cp "$BUNDLE"/dmg/*.dmg "dist-assets/Flock_${VERSION}_aarch64.dmg" || echo "no dmg produced"
+          else
+            cp "$BUNDLE"/nsis/*-setup.exe "dist-assets/Flock_${VERSION}_x64-setup.exe"
+            cp "$BUNDLE"/msi/*.msi "dist-assets/Flock_${VERSION}_x64_en-US.msi" || echo "no msi produced"
+          fi
+          ls -la dist-assets
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: dist-${{ matrix.friendly_os }}
+          path: dist-assets/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: dist-*
+          path: dist-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-assets/*
+          generate_release_notes: true

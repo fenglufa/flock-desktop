@@ -1,0 +1,30 @@
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Node
+node_modules/
+
+# Local Rust toolchain (installed workspace-local by scripts/setup-rust.sh)
+.rustup/
+.cargo/
+
+# Generated self-contained runtime (node + dsh), built by scripts/bundle-runtime.sh
+resources/runtime/*
+!resources/runtime/.gitkeep
+
+# npm local cache/logs
+.npm-cache/
+.npm-logs/
+
+# Updater signing keys (stage A has no in-app updates)
+keys/
+
+# macOS
+.DS_Store
+
+# Build output
+dist/
+
+# Editor / tool metadata
+.reasonix/

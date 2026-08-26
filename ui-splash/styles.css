@@ -1,0 +1,149 @@
+:root {
+  --flock-blue: #4d6bfe;
+  --flock-blue-dark: #2b3a8f;
+  --bg: #0f1526;
+  --fg: #e8ecf7;
+  --fg-dim: #98a2c3;
+  --danger: #ff7a7a;
+  --card: #1a2338;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: radial-gradient(1200px 700px at 50% -10%, #1b2750 0%, var(--bg) 55%);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.splash {
+  text-align: center;
+  max-width: 420px;
+  padding: 32px;
+}
+
+/* Flock mark: three dots (a small flock). */
+.mark {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  margin: 0 auto 20px;
+}
+.dot {
+  position: absolute;
+  background: #fff;
+  border-radius: 50%;
+}
+.dot-a {
+  width: 40px;
+  height: 40px;
+  left: 24px;
+  top: 6px;
+}
+.dot-b {
+  width: 26px;
+  height: 26px;
+  left: 8px;
+  bottom: 12px;
+}
+.dot-c {
+  width: 26px;
+  height: 26px;
+  right: 8px;
+  bottom: 12px;
+}
+
+h1 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  margin-bottom: 12px;
+}
+
+.status {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg);
+  min-height: 22px;
+}
+.detail {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-height: 18px;
+}
+
+.key-wizard {
+  margin-top: 20px;
+  text-align: left;
+}
+.key-wizard label {
+  display: block;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+  margin-bottom: 6px;
+}
+.key-wizard input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #2c3a5c;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 13px;
+  outline: none;
+}
+.key-wizard input:focus {
+  border-color: var(--flock-blue);
+}
+.hint {
+  margin: 6px 0 12px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+}
+
+.actions {
+  margin-top: 20px;
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.btn {
+  padding: 9px 20px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--card);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease, background 0.15s ease;
+}
+.btn:hover {
+  filter: brightness(1.1);
+}
+.btn-primary {
+  background: linear-gradient(180deg, var(--flock-blue), var(--flock-blue-dark));
+  border-color: transparent;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.15);
+}
