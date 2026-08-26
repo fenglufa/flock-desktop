@@ -140,9 +140,9 @@ fn toggle_devtools(app: &AppHandle) {
         return;
     };
     if window.is_devtools_open() {
-        let _ = window.close_devtools();
+        window.close_devtools();
     } else {
-        let _ = window.open_devtools();
+        window.open_devtools();
     }
 }
 

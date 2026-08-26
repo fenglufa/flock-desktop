@@ -80,9 +80,11 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn new(app: AppHandle, paths: AppPaths) -> Self {
-        let mut status = RuntimeStatus::default();
         // Seed the pinned dsh version for status/logs.
-        status.dsh_version = read_pinned_version(&paths);
+        let status = RuntimeStatus {
+            dsh_version: read_pinned_version(&paths),
+            ..RuntimeStatus::default()
+        };
         Self {
             app,
             paths,

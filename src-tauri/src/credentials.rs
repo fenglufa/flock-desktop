@@ -47,16 +47,13 @@ mod tests {
         let probe = format!("test-key-{}", std::process::id());
         // Clean any leftover, then round-trip a save/load.
         delete_api_key();
-        match save_api_key(&probe) {
-            Err(e) => {
-                // The credential store may be unavailable in headless/CI
-                // contexts (no GUI session / locked keychain). Skip rather
-                // than fail: the store itself is environment-gated, not our
-                // code. This keeps the test green on CI and here.
-                eprintln!("credential store unavailable, skipping: {e}");
-                return;
-            }
-            Ok(()) => {}
+        if let Err(e) = save_api_key(&probe) {
+            // The credential store may be unavailable in headless/CI
+            // contexts (no GUI session / locked keychain). Skip rather
+            // than fail: the store itself is environment-gated, not our
+            // code. This keeps the test green on CI and here.
+            eprintln!("credential store unavailable, skipping: {e}");
+            return;
         }
         match load_api_key() {
             Some(v) => assert_eq!(v, probe),
