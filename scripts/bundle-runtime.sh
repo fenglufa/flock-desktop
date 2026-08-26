@@ -32,25 +32,55 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 NODE_BIN="$(node -e 'process.stdout.write(process.execPath)')"
 
-# A cached install is only reusable when it is the exact pinned version, so the
-# bundled runtime and pin-dsh-version.txt always agree (reproducibility, PRD
-# §8.4). Mismatched caches fall through to a clean `npm install` of the pin.
-find_existing_node_modules() {
-  if [ -n "$DSH_NODE_MODULES" ] && [ -f "$DSH_NODE_MODULES/@deepseek-ai/dsh/lib/bin.js" ]; then
-    if [ "$(node -p "require('$DSH_NODE_MODULES/@deepseek-ai/dsh/package.json').version")" = "$DSH_VERSION" ]; then
-      echo "$DSH_NODE_MODULES"
-      return 0
-    fi
-    echo "note: DSH_NODE_MODULES is v$(node -p "require('$DSH_NODE_MODULES/@deepseek-ai/dsh/package.json').version") (need $DSH_VERSION); ignoring." >&2
+# A cached/global install is only reusable when it is the exact pinned version,
+# so the bundled runtime and pin-dsh-version.txt always agree (reproducibility,
+# PRD §8.4). Mismatched caches fall through to a clean `npm install` of the pin.
+#
+# Search order: DSH_NODE_MODULES override → npm global install → npx caches.
+node_dsh_version() {
+  node -p "require('$1/@deepseek-ai/dsh/package.json').version" 2>/dev/null
+}
+
+try_reuse() {
+  [ -f "$1/@deepseek-ai/dsh/lib/bin.js" ] || return 1
+  [ -f "$1/@deepseek-ai/dsh-web-frontend/dist/index.html" ] || return 1
+  local actual
+  actual="$(node_dsh_version "$1")"
+  if [ -z "$actual" ]; then
     return 1
   fi
-  for d in "$HOME"/.npm/_npx/*/node_modules; do
-    if [ -f "$d/@deepseek-ai/dsh/lib/bin.js" ] \
-       && [ -f "$d/@deepseek-ai/dsh-web-frontend/dist/index.html" ]; then
-      if [ "$(node -p "require('$d/@deepseek-ai/dsh/package.json').version")" = "$DSH_VERSION" ]; then
-        echo "$d"
+  if [ "$actual" = "$DSH_VERSION" ]; then
+    echo "$1"
+    return 0
+  fi
+  echo "note: found dsh v$actual but pinned v$DSH_VERSION; ignoring cache." >&2
+  return 1
+}
+
+find_existing_node_modules() {
+  if [ -n "$DSH_NODE_MODULES" ]; then
+    if out="$(try_reuse "$DSH_NODE_MODULES")"; then
+      echo "$out"
+      return 0
+    fi
+    return 1
+  fi
+  # npm global install (e.g. `npm i -g @deepseek-ai/dsh`).
+  if command -v npm >/dev/null 2>&1; then
+    local g
+    g="$(npm root -g 2>/dev/null)"
+    if [ -n "$g" ] && [ -f "$g/@deepseek-ai/dsh/lib/bin.js" ]; then
+      if out="$(try_reuse "$g")"; then
+        echo "$out"
         return 0
       fi
+    fi
+  fi
+  # npx caches.
+  for d in "$HOME"/.npm/_npx/*/node_modules; do
+    if out="$(try_reuse "$d")"; then
+      echo "$out"
+      return 0
     fi
   done
   return 1
