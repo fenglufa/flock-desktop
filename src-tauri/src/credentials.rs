@@ -28,6 +28,44 @@ pub fn has_api_key() -> bool {
     load_api_key().is_some()
 }
 
+/// Whether the managed dsh home already carries an API key raised in dsh web's
+/// own settings. dsh persists that key to `$DSH_HOME/.credentials.yaml` under
+/// `refs.DEEPSEEK_API_KEY`; Flock should not show its own wizard in that case,
+/// and should let dsh read the key from the file rather than re-injecting it.
+pub fn dsh_configured_key_exists(paths: &crate::paths::AppPaths) -> bool {
+    let Ok(text) = std::fs::read_to_string(&paths.credentials_yaml) else {
+        return false;
+    };
+    // Only scan the top-level `refs:` section (not comments / other sections).
+    let mut in_refs = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("refs:") {
+            in_refs = true;
+            continue;
+        }
+        if in_refs {
+            // A new top-level key (non-indented, not a list/mapping continuation) ends the refs section.
+            if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("DEEPSEEK_API_KEY:") {
+                if !rest.trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True when a key is available through any accepted source: the Flock-managed
+/// keyring/env OR the key dsh itself persisted to its credentials file. This is
+/// what decides whether Flock should show its setup wizard on launch.
+pub fn is_configured(paths: &crate::paths::AppPaths) -> bool {
+    has_api_key() || dsh_configured_key_exists(paths)
+}
+
 pub fn save_api_key(key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
@@ -114,5 +152,39 @@ mod tests {
         std::env::remove_var(API_KEY_ENV);
         // Without the mirror and without keyring, load should be None.
         assert_eq!(load_api_key(), None);
+    }
+
+    /// `dsh_configured_key_exists` must detect a key dsh persists to
+    /// `$DSH_HOME/.credentials.yaml` (dsh web settings path), which prevents
+    /// Flock from showing its own wizard. Environment-independent.
+    #[test]
+    fn detects_key_persisted_by_dsh() {
+        let tmp = std::env::temp_dir().join(format!("flock-crd-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let paths = crate::paths::AppPaths {
+            resource_runtime_dir: tmp.join("runtime"),
+            bundled_node: tmp.join("node"),
+            bundled_dsh_root: tmp.join("dsh"),
+            pin_version_file: tmp.join("pin"),
+            app_data_dir: tmp.clone(),
+            dsh_home: tmp.clone(),
+            credentials_yaml: tmp.join(".credentials.yaml"),
+            logs_dir: tmp.join("logs"),
+            runtime_json: tmp.join("runtime.json"),
+            workspace_dir: tmp.join("workspace"),
+        };
+        // No file -> not configured.
+        assert!(!dsh_configured_key_exists(&paths));
+        // With an empty ref -> not configured.
+        std::fs::write(&paths.credentials_yaml, "version: 1\nrefs:\n  DEEPSEEK_API_KEY:\n").unwrap();
+        assert!(!dsh_configured_key_exists(&paths));
+        // With a value -> configured.
+        std::fs::write(
+            &paths.credentials_yaml,
+            "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-abc123\n",
+        )
+        .unwrap();
+        assert!(dsh_configured_key_exists(&paths));
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }

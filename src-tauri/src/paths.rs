@@ -15,6 +15,7 @@ pub struct AppPaths {
     // User data (writable)
     pub app_data_dir: PathBuf,     // .../Flock/
     pub dsh_home: PathBuf,         // .../Flock/dsh-home/
+    pub credentials_yaml: PathBuf, // .../Flock/dsh-home/.credentials.yaml
     pub logs_dir: PathBuf,         // .../Flock/logs/
     pub runtime_json: PathBuf,     // .../Flock/runtime.json
     pub workspace_dir: PathBuf,    // .../Flock/workspace/  (child process cwd)
@@ -51,6 +52,7 @@ impl AppPaths {
         let pin_version_file = resource_runtime_dir.join("pin-dsh-version.txt");
 
         let dsh_home = app_data_dir.join("dsh-home");
+        let credentials_yaml = dsh_home.join(".credentials.yaml");
         let logs_dir = app_data_dir.join("logs");
         let runtime_json = app_data_dir.join("runtime.json");
         let workspace_dir = app_data_dir.join("workspace");
@@ -67,6 +69,7 @@ impl AppPaths {
             pin_version_file,
             app_data_dir,
             dsh_home,
+            credentials_yaml,
             logs_dir,
             runtime_json,
             workspace_dir,

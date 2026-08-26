@@ -179,7 +179,8 @@ pub fn run() {
             // the credential store so the supervisor always injects the key into
             // the dsh child (window web pops the key prompt otherwise).
             crate::credentials::restore_env_from_keyring();
-            let has_key = crate::credentials::has_api_key();
+            let app_paths = app.state::<crate::paths::AppPaths>().inner().clone();
+            let has_key = crate::credentials::is_configured(&app_paths);
             *app.state::<AppState>().supervisor.lock().unwrap() = Some(supervisor);
             if has_key {
                 app.state::<AppState>()

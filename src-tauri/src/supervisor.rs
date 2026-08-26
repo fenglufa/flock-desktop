@@ -111,7 +111,7 @@ impl Supervisor {
                 return;
             }
         }
-        if !credentials::has_api_key() {
+        if !credentials::is_configured(&self.paths) {
             self.status.lock().unwrap().phase = RuntimePhase::Idle;
             self.emit_status();
             return;
@@ -423,6 +423,7 @@ fn clone_paths(p: &AppPaths) -> AppPaths {
         pin_version_file: p.pin_version_file.clone(),
         app_data_dir: p.app_data_dir.clone(),
         dsh_home: p.dsh_home.clone(),
+        credentials_yaml: p.credentials_yaml.clone(),
         logs_dir: p.logs_dir.clone(),
         runtime_json: p.runtime_json.clone(),
         workspace_dir: p.workspace_dir.clone(),
