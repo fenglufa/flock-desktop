@@ -167,7 +167,10 @@ pub fn spawn_dsh(cfg: SidecarConfig) -> Result<SpawnedDsh, String> {
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
-        .arg(&port_s);
+        .arg(&port_s)
+        // The desktop app wraps dsh's Web UI in its own window; tell dsh not to
+        // also launch the system browser (official `web` flag, see dsh --help).
+        .arg("--no-open");
 
     // Pin an isolated home so dsh never touches the user's global config.
     command
