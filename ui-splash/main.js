@@ -74,10 +74,17 @@
         showKeyWizard(false);
         break;
       case "idle":
-        // 无 API Key → 引导输入；否则保持等待。
-        showKeyWizard(true);
-        setStatus("需要 API Key");
-        setDetail("请输入你的 DeepSeek API Key 以启动运行时。");
+        // 仅在确实没有 key（真需要引导）时弹出向导；有 key（如 dsh web 里配过）
+        // 的短暂 idle 不应闪现向导。
+        if (payload.needsKeySetup) {
+          showKeyWizard(true);
+          setStatus("需要 API Key");
+          setDetail("请输入你的 DeepSeek API Key 以启动运行时。");
+        } else {
+          showKeyWizard(false);
+          setStatus("正在启动运行时…");
+          setDetail("");
+        }
         break;
       default:
         break;

@@ -45,6 +45,10 @@ pub struct RuntimeStatus {
     pub last_error: Option<String>,
     pub restart_count: u32,
     pub dsh_version: Option<String>,
+    /// True only when the key wizard is actually required (no key anywhere).
+    /// Lets the splash avoid flashing the wizard on a transient Idle when a key
+    /// is already configured (e.g. via dsh web).
+    pub needs_key_setup: bool,
 }
 
 impl Default for RuntimeStatus {
@@ -57,6 +61,7 @@ impl Default for RuntimeStatus {
             last_error: None,
             restart_count: 0,
             dsh_version: None,
+            needs_key_setup: false,
         }
     }
 }
@@ -83,6 +88,7 @@ impl Supervisor {
         // Seed the pinned dsh version for status/logs.
         let status = RuntimeStatus {
             dsh_version: read_pinned_version(&paths),
+            needs_key_setup: !crate::credentials::is_configured(&paths),
             ..RuntimeStatus::default()
         };
         Self {
@@ -369,6 +375,7 @@ fn emit_status(app: &AppHandle, phase: RuntimePhase, last_error: Option<String>,
         last_error,
         restart_count: restart,
         dsh_version: read_pinned_version(paths),
+        needs_key_setup: !crate::credentials::is_configured(paths),
     };
     let _ = app.emit(EV_STATUS, &status);
 }
@@ -383,6 +390,7 @@ fn emit_error(app: &AppHandle, msg: &str, restart: u32, paths: &AppPaths) {
         last_error: Some(msg.to_string()),
         restart_count: restart,
         dsh_version: read_pinned_version(paths),
+        needs_key_setup: !crate::credentials::is_configured(paths),
     };
     let _ = app.emit(EV_STATUS, &status);
 }
@@ -397,6 +405,7 @@ fn emit_degraded(app: &AppHandle, msg: &str, paths: &AppPaths) {
         last_error: Some(msg.to_string()),
         restart_count: MAX_CONSECUTIVE_FAIL,
         dsh_version: read_pinned_version(paths),
+        needs_key_setup: !crate::credentials::is_configured(paths),
     };
     let _ = app.emit(EV_STATUS, &status);
 }
