@@ -165,6 +165,7 @@ mod tests {
             resource_runtime_dir: tmp.join("runtime"),
             bundled_node: tmp.join("node"),
             bundled_dsh_root: tmp.join("dsh"),
+            flock_profile_template: tmp.join("runtime").join("flock-profile"),
             pin_version_file: tmp.join("pin"),
             app_data_dir: tmp.clone(),
             dsh_home: tmp.clone(),

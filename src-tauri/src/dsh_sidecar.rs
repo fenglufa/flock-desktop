@@ -145,8 +145,44 @@ pub struct SidecarConfig {
     pub extra_env: Vec<(String, String)>,
 }
 
+/// Recursively copy `src` into `dst` (creates dst). Used to stage the flock
+/// profile template into the user's DSH home on first run.
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ensure the user's DSH home has a `profiles/flock` profile. The staged template
+/// (`resources/runtime/flock-profile`) is copied in on first run. Returns true
+/// when the flock profile is usable (staged or already present).
+fn ensure_flock_profile(paths: &AppPaths) -> bool {
+    let profiles_dir = paths.dsh_home.join("profiles");
+    let flock_dir = profiles_dir.join("flock");
+    if flock_dir.join("package.json").exists() {
+        return true; // already initialized
+    }
+    let template = &paths.flock_profile_template;
+    if !template.join("package.json").exists() {
+        return false; // runtime has no staged template: fall back to bare web
+    }
+    let _ = std::fs::create_dir_all(&profiles_dir);
+    copy_dir_recursive(template, &flock_dir).is_ok()
+}
+
 /// Spawn `dsh web --host 127.0.0.1 --port <port>` with `DSH_HOME` pointing at
 /// the Flock-managed dsh-home directory and stdout/stderr teed to a log file.
+/// When a flock profile is available (staged template first-run, or present), it
+/// boots `dsh --profile flock` instead so the Flock host plugins serve /flock/v1.
 pub fn spawn_dsh(cfg: SidecarConfig) -> Result<SpawnedDsh, String> {
     let launch = LaunchCommand::from(&resolve_launch_command(&cfg.paths)?);
 
@@ -161,9 +197,15 @@ pub fn spawn_dsh(cfg: SidecarConfig) -> Result<SpawnedDsh, String> {
     let base_url = format!("http://127.0.0.1:{}", cfg.port);
 
     let mut command = Command::new(&launch.program);
+    command.args(&launch.args_prefix);
+    if ensure_flock_profile(&cfg.paths) {
+        // Boot the Flock profile (serves UI + /flock/v1 from the staged/installed template).
+        command.arg("--profile").arg("flock");
+    } else {
+        // No flock profile available (dev/runtime without a staged template): fall back to official web.
+        command.arg("web");
+    }
     command
-        .args(&launch.args_prefix)
-        .arg("web")
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
@@ -328,6 +370,46 @@ mod tests {
         };
         let lc = LaunchCommand::from(&cmd);
         assert_eq!(lc.args_prefix, vec!["/srv/bin.js"]);
+    }
+
+    #[test]
+    fn ensure_flock_profile_stages_template() {
+        let tmp = std::env::temp_dir().join(format!("flock-side-{}", std::process::id()));
+        let dsh_home = tmp.join("dsh-home");
+        let template = tmp.join("runtime").join("flock-profile");
+        let flock_dir = dsh_home.join("profiles").join("flock");
+        std::fs::create_dir_all(&template).unwrap();
+        std::fs::write(template.join("package.json"), "{}").unwrap();
+        std::fs::write(template.join("cordis.patch.yml"), "").unwrap();
+
+        let paths = crate::paths::AppPaths {
+            resource_runtime_dir: tmp.join("runtime"),
+            bundled_node: tmp.join("runtime").join("node"),
+            bundled_dsh_root: tmp.join("runtime").join("dsh"),
+            flock_profile_template: template.clone(),
+            pin_version_file: tmp.join("runtime").join("pin"),
+            app_data_dir: tmp.join("app"),
+            dsh_home,
+            credentials_yaml: tmp.join("app").join(".credentials.yaml"),
+            logs_dir: tmp.join("app").join("logs"),
+            runtime_json: tmp.join("app").join("runtime.json"),
+            workspace_dir: tmp.join("app").join("workspace"),
+        };
+
+        // Template present -> staged copy, returns true, and is idempotent.
+        assert!(ensure_flock_profile(&paths));
+        assert!(flock_dir.join("package.json").exists());
+        assert!(ensure_flock_profile(&paths));
+
+        // No staged template -> returns false (fall back to bare web).
+        let no_template = crate::paths::AppPaths {
+            dsh_home: tmp.join("empty-home"), // fresh home: no flock dir yet
+            flock_profile_template: tmp.join("nope").join("flock-profile"),
+            ..paths.clone()
+        };
+        assert!(!ensure_flock_profile(&no_template));
+
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

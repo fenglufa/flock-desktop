@@ -1,0 +1,79 @@
+#!/bin/sh
+# Build a self-contained flock profile template into a stage directory.
+#
+# The packaged Flock app boots `dsh --profile flock`, which requires the flock
+# profile to exist under the user's DSH_HOME/profiles/flock. This script stages
+# that profile (official dsh-base + dsh-web-app + the Flock host plugins) into
+# the runtime directory so the shell can copy it to the user's DSH_HOME on first
+# run (v2.0 §11.5: "不现场 plugin add，把 profile 目录和已构建 bundle 打进
+# DSH_HOME 模板或资源目录").
+#
+# The staged profile must be SELF-CONTAINED: our plugins (@flock/dsh-app,
+# @flock/dsh-runtime) are added as pnpm links to this repo, which a packaged
+# app cannot resolve. After `dsh plugin add`, this script replaces those links
+# with real copies so the profile works with no dependency on this repo or the
+# network at runtime.
+#
+# Usage:
+#   DSH_VERSION=0.1.1-rc.2 \
+#   NPM_REGISTRY=https://registry.npmmirror.com \
+#   sh scripts/build-flock-profile.sh <runtime_dir> <out_dir>
+#     runtime_dir  : resources/runtime (must contain node + dsh)
+#     out_dir      : where to write flock-profile/ (default <runtime_dir>)
+set -e
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RUNTIME_DIR="${1:?usage: build-flock-profile.sh <runtime_dir> [out_dir]}"
+OUT_DIR="${2:-$RUNTIME_DIR}"
+DSH_VERSION="${DSH_VERSION:-0.1.1-rc.2}"
+NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+
+NODE_BIN="$RUNTIME_DIR/node"
+DSH_BIN="$RUNTIME_DIR/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
+PORTAL="/tmp/flock-profile-build-$$"
+PROFILE_TMP="$PORTAL/home"
+PLUGINS="plugins/flock-app plugins/flock-runtime"
+
+[ -x "$NODE_BIN" ] || { echo "error: no node in runtime ($NODE_BIN)" >&2; exit 1; }
+[ -f "$DSH_BIN" ] || { echo "error: no dsh bin in runtime ($DSH_BIN)" >&2; exit 1; }
+
+dsh() {
+  DSH_HOME="$PROFILE_TMP" "$NODE_BIN" "$DSH_BIN" "$@"
+}
+
+cleanup() { rm -rf "$PORTAL"; }
+trap cleanup EXIT
+
+echo "==> building flock profile template ($DSH_VERSION) into $OUT_DIR/flock-profile"
+mkdir -p "$PROFILE_TMP"
+
+echo "==> dsh plugin --profile flock add @deepseek-ai/dsh-web-app@$DSH_VERSION"
+dsh plugin --profile flock add "@deepseek-ai/dsh-web-app@$DSH_VERSION" \
+  || { echo "error: add dsh-web-app failed" >&2; exit 1; }
+
+for p in $PLUGINS; do
+  echo "==> dsh plugin --profile flock add $ROOT/$p"
+  dsh plugin --profile flock add "$ROOT/$p" \
+    || { echo "error: add $p failed" >&2; exit 1; }
+done
+
+# Make the Flock plugins self-contained: replace pnpm links with real copies.
+FLOCK_NM="$PROFILE_TMP/profiles/flock/node_modules/@flock"
+for d in dsh-app dsh-runtime; do
+  if [ -L "$FLOCK_NM/$d" ]; then
+    target="$(readlink "$FLOCK_NM/$d")"
+    echo "==> materializing $FLOCK_NM/$d (was link -> $target)"
+    rm -f "$FLOCK_NM/$d"
+    cp -R "$target" "$FLOCK_NM/$d"
+  fi
+done
+
+# Record a marker so the shell knows a self-contained flock profile is staged.
+echo "==> staging profile to $OUT_DIR/flock-profile"
+mkdir -p "$OUT_DIR"
+rm -rf "$OUT_DIR/flock-profile"
+cp -R "$PROFILE_TMP/profiles/flock" "$OUT_DIR/flock-profile"
+
+echo "==> flock profile template size:"
+du -sh "$OUT_DIR/flock-profile"
+echo "done."

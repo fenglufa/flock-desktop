@@ -429,6 +429,7 @@ fn clone_paths(p: &AppPaths) -> AppPaths {
         resource_runtime_dir: p.resource_runtime_dir.clone(),
         bundled_node: p.bundled_node.clone(),
         bundled_dsh_root: p.bundled_dsh_root.clone(),
+        flock_profile_template: p.flock_profile_template.clone(),
         pin_version_file: p.pin_version_file.clone(),
         app_data_dir: p.app_data_dir.clone(),
         dsh_home: p.dsh_home.clone(),

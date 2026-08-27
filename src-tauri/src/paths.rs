@@ -10,6 +10,7 @@ pub struct AppPaths {
     pub resource_runtime_dir: PathBuf, // .../resources/runtime
     pub bundled_node: PathBuf,         // runtime/node or node.exe
     pub bundled_dsh_root: PathBuf,     // runtime/dsh (node_modules/@deepseek-ai/dsh)
+    pub flock_profile_template: PathBuf, // runtime/flock-profile (self-contained, staged)
     pub pin_version_file: PathBuf,     // runtime/pin-dsh-version.txt (optional)
 
     // User data (writable)
@@ -49,6 +50,7 @@ impl AppPaths {
         let node_exe = resource_runtime_dir.join("node.exe");
         let bundled_node = if node.exists() { node } else { node_exe };
         let bundled_dsh_root = resource_runtime_dir.join("dsh");
+        let flock_profile_template = resource_runtime_dir.join("flock-profile");
         let pin_version_file = resource_runtime_dir.join("pin-dsh-version.txt");
 
         let dsh_home = app_data_dir.join("dsh-home");
@@ -66,6 +68,7 @@ impl AppPaths {
             resource_runtime_dir,
             bundled_node,
             bundled_dsh_root,
+            flock_profile_template,
             pin_version_file,
             app_data_dir,
             dsh_home,

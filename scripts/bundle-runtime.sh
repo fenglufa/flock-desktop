@@ -87,6 +87,12 @@ echo "$DSH_VERSION" > "$STAGE/pin-dsh-version.txt"
 echo "==> verifying staged runtime"
 "$STAGE/node" "$STAGE/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" --version
 
+# Stage a self-contained flock profile template into resources/runtime so the
+# shell can boot `--profile flock` on a fresh install (v2.0 §11.5). If our Flock
+# plugins are absent from the repo, build-flock-profile.sh fails loudly here.
+echo "==> building flock profile template"
+DSH_VERSION="$DSH_VERSION" sh "$ROOT/scripts/build-flock-profile.sh" "$STAGE"
+
 echo "==> staged runtime size:"
 du -sh "$STAGE"
 echo "done."
