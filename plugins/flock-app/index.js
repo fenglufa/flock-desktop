@@ -6,19 +6,19 @@
  *   GET  /flock/v1/conversations           最近会话列表
  *   POST /flock/v1/conversations           新建会话
  *   GET  /flock/v1/conversations/:id/messages  消息历史
- *   POST /flock/v1/conversations/:id/messages  落一条 user 消息（B1-2 不跑模型；B1-3 接 run）
+ *   POST /flock/v1/conversations/:id/messages  发送消息（落库 + 经 flock-runtime 触发真实对话）
  *
- * 依据：docs/DeepSeekHarness插件开发手册.md §5.1、docs/Flock产品需求与技术说明v2.0.md §10。
- * - 触发方式：webServer.register({kind:'prefix', path:'/flock/v1', handler})
- * - 可卸载：ctx.effect(() => dispose)
- * - 禁止 import 深 dsh 会话内部实现；对话执行交给 flock-runtime（B1-3）。
+ * 同时 provide `ctx.flockStore`，供 flock-runtime 把 DSH 产生的 assistant 消息落库。
+ * 对话执行完全委托给 flock-runtime（本插件禁止直接碰 ctx.sessions）。
+ *
+ * 依据：docs/Flock产品需求与技术说明v2.0.md §10/§11、docs/DeepSeekHarness插件开发手册.md。
  */
 
 import { openFlockDb, defaultDbPath } from './db.js'
 
 export const name = 'flock-app'
 
-/** host 侧依赖；SQLite 产品库在 apply 内自建（node:sqlite）。 */
+/** host 侧只依赖 webServer；flock-runtime 通过 ctx.get 可选接入（避免循环 inject）。 */
 export const inject = ['webServer']
 
 /** 写 JSON 响应（node http ServerResponse）。 */
@@ -56,10 +56,9 @@ function readJsonBody(req) {
   })
 }
 
-/** `/flock/v1/...` 前缀（由注册行为首段）；本函数做其后的一段/两段分发。 */
-async function handleV1(store, req, res) {
+/** `/flock/v1/...` 分发。ctx 供 POST messages 转发到 flock-runtime。 */
+async function handleV1(ctx, store, req, res) {
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
-  // 去掉固定前缀 `/flock/v1` 与其可能的尾斜杠
   const rest = (url.pathname.replace(/^\/flock\/v1\/?/, '') || '').split('/').filter(Boolean)
   const method = req.method ?? 'GET'
 
@@ -68,7 +67,6 @@ async function handleV1(store, req, res) {
     return
   }
 
-  // conversations（无 id）
   if (rest.length === 1 && rest[0] === 'conversations') {
     if (method === 'GET') {
       writeJson(res, 200, { ok: true, conversations: store.listConversations() })
@@ -88,7 +86,6 @@ async function handleV1(store, req, res) {
     return
   }
 
-  // conversations/:id/messages
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'messages') {
     const id = rest[1]
     const conv = store.getConversation(id)
@@ -102,8 +99,22 @@ async function handleV1(store, req, res) {
     }
     if (method === 'POST') {
       const body = await readJsonBody(req)
-      const msg = store.addMessage(id, { role: body.role ?? 'user', content: body.content ?? '' })
-      writeJson(res, 201, { ok: true, message: msg })
+      const content = String(body.content ?? '').trim()
+      // 先落一条 user 消息（无论模型是否可用，用户输入都是持久事实）。
+      const userMsg = store.addMessage(id, { role: 'user', content })
+      // 委托 flock-runtime 触发真实对话（无该插件则仅落库，B1-2 回落行为）。
+      try {
+        const rt = ctx.get('flockRuntime')
+        if (rt && content) {
+          await rt.send(id, content)
+          store.setConversationStatus(id, 'running')
+        }
+      } catch (err) {
+        store.setConversationStatus(id, 'error')
+        writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(err) } })
+        return
+      }
+      writeJson(res, 201, { ok: true, message: userMsg })
       return
     }
     writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
@@ -116,15 +127,30 @@ async function handleV1(store, req, res) {
 export function apply(ctx) {
   const dbPath = defaultDbPath()
   const store = openFlockDb(dbPath)
+
+  // flock-runtime 依赖的落库服务：assistant 消息与会话状态写回 flock.sqlite。
+  const flockStore = {
+    addMessage: (conversationId, msg) => store.addMessage(conversationId, msg),
+    listMessages: (conversationId) => store.listMessages(conversationId),
+    getConversation: (id) => store.getConversation(id),
+    setConversationSessionId: (id, dshSessionId) =>
+      store.setConversationSessionId(id, dshSessionId),
+    setConversationStatus: (id, status) => store.setConversationStatus(id, status),
+  }
+  ctx.provide('flockStore', flockStore)
+
   ctx.effect(() => {
     const dispose = ctx.webServer.register({
       kind: 'prefix',
       path: '/flock/v1',
-      handler: (req, res) => handleV1(store, req, res),
+      handler: (req, res) => handleV1(ctx, store, req, res),
     })
     return () => {
       if (typeof dispose === 'function') dispose()
+      if (typeof ctx.get?.('flockRuntime')?.dispose === 'function') {
+        // 可选：无运行时无需清理；run-loop 清理由运行时自身负责。
+      }
       store.close()
     }
-  }, '@flock/dsh-app: /flock/v1 routes + flock.sqlite')
+  }, '@flock/dsh-app: /flock/v1 routes + flockStore')
 }

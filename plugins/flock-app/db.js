@@ -94,6 +94,18 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       return this.getMessage(id)
     },
 
+    /** 绑定该会话对应的 dsh session id（flock-runtime 创建 agent/session 后写回）。 */
+    setConversationSessionId(id, dshSessionId) {
+      db.prepare('UPDATE conversations SET dsh_session_id = ?, updated_at = ? WHERE id = ?')
+        .run(dshSessionId, now(), id)
+    },
+
+    /** 更新会话运行状态（idle | running | error）。 */
+    setConversationStatus(id, status) {
+      db.prepare('UPDATE conversations SET status = ?, updated_at = ? WHERE id = ?')
+        .run(status, now(), id)
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },

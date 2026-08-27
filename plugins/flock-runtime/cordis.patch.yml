@@ -1,0 +1,7 @@
+# @flock/dsh-runtime bundle patch
+#
+# 作为 flock profile 的一个激活层：注册 flock-runtime 插件行（对话执行）。
+# 依赖 flock-app 的 flockStore 落库服务，provide ctx.flockRuntime。
+- insert:
+    - id: flock-runtime
+      name: '@flock/dsh-runtime'

@@ -1,0 +1,17 @@
+{
+  "name": "@flock/dsh-runtime",
+  "version": "0.1.0",
+  "description": "Flock 对话执行插件（host）：唯一允许深入 ctx.sessions / ctx.agents 的包。提供 ctx.flockRuntime（ensureSession/send/abort），订阅 session/event 把 DSH 产生的 assistant 消息经 flockStore 落回 flock.sqlite。",
+  "type": "module",
+  "private": true,
+  "main": "index.js",
+  "files": ["index.js", "cordis.patch.yml"],
+  "dependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.1.1-rc.2 <0.2.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
