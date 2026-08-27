@@ -54,17 +54,28 @@ export function apply(ctx) {
   const byConv = new Map()
   // sessionId → conversationId（事件反查）
   const bySession = new Map()
+  // conversationId → 当前活跃 run 的回调 sinks（{ delta, end, error }）
+  const activeRun = new Map()
 
   /**
-   * 把 DSH 产生的 assistant 回复落回 flock.sqlite。
-   * 官方 dsh-session-persistence 用宿主 ctx 订阅 `session/event` 即可收到
-   * （无需 agent-scoped），故这里也在宿主 ctx 订阅，用 session.id 反查 conversation。
+   * 把 DSH 产生的流式文本/最终回写/run 结束转发给调用方。
+   * 官方 dsh-session-persistence 用宿主 ctx 订阅 `session/event` 即可收到事件，
+   * 这里同一订阅同时负责：流式 delta 泵给 SSE、assistant 落库、状态与 run 生命周期。
    */
   function handleSessionEvent(session, event) {
     try {
       if (!event || typeof event.type !== 'string') return
       const conversationId = bySession.get(session.id)
-      if (!conversationId) return // 非 Flock 发起的会话不落库
+      if (!conversationId) return // 非 Flock 发起的会话不处理
+      const run = activeRun.get(conversationId)
+
+      if (event.type === 'assistant/chunk') {
+        const chunk = event.data?.chunk
+        if (run && chunk && chunk.type === 'text-delta' && chunk.text) {
+          run.delta(chunk.text)
+        }
+        return
+      }
       if (event.type === 'assistant/message') {
         const am = event.data?.message
         const content = am ? textOf(am.content) : ''
@@ -72,8 +83,19 @@ export function apply(ctx) {
           ctx.flockStore.addMessage(conversationId, { role: 'assistant', content })
           ctx.flockStore.setConversationStatus(conversationId, 'idle')
         }
-      } else if (event.type === 'assistant/error') {
+        return
+      }
+      if (event.type === 'assistant/error') {
         ctx.flockStore.setConversationStatus(conversationId, 'error')
+        run?.error?.(event.data?.error ?? new Error('assistant error'))
+        return
+      }
+      if (event.type === 'turn/end') {
+        // 该 conversation 当前 run（SSE）结束。
+        if (run) {
+          activeRun.delete(conversationId)
+          run.end()
+        }
       }
     } catch (err) {
       ctx.logger?.error?.(`[flock-runtime] handle session/event failed: ${err?.stack ?? err}`)
@@ -118,25 +140,38 @@ export function apply(ctx) {
     return entry
   }
 
-  /** 发送一条用户消息：落库职责由调用方（flock-app）负责；本函数只投递给 agent。 */
-  async function send(conversationId, text) {
+  /**
+   * 发送一条用户消息，并可选挂载本次 run 的回调 sinks。落库职责由调用方负责。
+   * @param {boolean} sinks.delta - 流式文本增量
+   * @param {() => void} sinks.end - run 结束
+   * @param {(e) => void} sinks.error - run 出错
+   */
+  async function send(conversationId, text, sinks) {
     const conv = ctx.flockStore.getConversation(conversationId)
     if (!conv) throw new Error(`conversation not found: ${conversationId}`)
     const { agent } = await ensureSession(conv)
+    if (sinks) activeRun.set(conversationId, sinks)
     const message = createFlockUserMessage(text)
     agent.followup(message)
     return { accepted: true, sessionId: agent.id }
+  }
+
+  /** 流式对话：发送消息并挂载本次 run 的 sinks（delta/end/error）。返回 send 的 Promise。 */
+  function stream(conversationId, text, sinks) {
+    return send(conversationId, text, sinks)
   }
 
   /** 中止当前运行。 */
   function abort(conversationId) {
     const entry = byConv.get(conversationId)
     entry?.agent?.cancel('user-abort')
+    activeRun.delete(conversationId)
   }
 
   ctx.provide('flockRuntime', {
     ensureSession: (conv) => ensureSession(conv),
     send,
+    stream,
     abort,
   })
 }

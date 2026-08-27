@@ -102,19 +102,58 @@ async function handleV1(ctx, store, req, res) {
       const content = String(body.content ?? '').trim()
       // 先落一条 user 消息（无论模型是否可用，用户输入都是持久事实）。
       const userMsg = store.addMessage(id, { role: 'user', content })
-      // 委托 flock-runtime 触发真实对话（无该插件则仅落库，B1-2 回落行为）。
-      try {
-        const rt = ctx.get('flockRuntime')
-        if (rt && content) {
-          await rt.send(id, content)
-          store.setConversationStatus(id, 'running')
+      const rt = ctx.get('flockRuntime')
+      const wantsSse = (req.headers.accept ?? '').includes('text/event-stream')
+
+      if (!rt || !content) {
+        // 无运行时（B1-2 回落）或空消息：仅落库。
+        writeJson(res, 201, { ok: true, message: userMsg, streaming: false })
+        return
+      }
+
+      // SSE 流式：POST messages → text/event-stream，把 assistant 增量实时回推。
+      if (wantsSse) {
+        store.setConversationStatus(id, 'running')
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        })
+        const sse = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+        sse({ type: 'message_start', conversationId: id, userMessageId: userMsg.id })
+        const done = (err) => {
+          if (err) {
+            sse({ type: 'error', message: err.message ?? String(err), conversationId: id })
+          } else {
+            sse({ type: 'message_end', conversationId: id })
+            sse({ type: 'run_status', conversationId: id, status: 'idle' })
+          }
+          store.setConversationStatus(id, err ? 'error' : 'idle')
+          res.end()
         }
+        try {
+          await rt.stream(id, content, {
+            delta: (text) => sse({ type: 'delta', conversationId: id, text }),
+            end: () => done(),
+            error: (e) => done(e),
+          })
+        } catch (err) {
+          done(err)
+        }
+        return
+      }
+
+      // 非 SSE：同步发送，返回 user 消息（对话回写异步落库）。
+      try {
+        await rt.send(id, content)
+        store.setConversationStatus(id, 'running')
       } catch (err) {
         store.setConversationStatus(id, 'error')
         writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(err) } })
         return
       }
-      writeJson(res, 201, { ok: true, message: userMsg })
+      writeJson(res, 201, { ok: true, message: userMsg, streaming: false })
       return
     }
     writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
