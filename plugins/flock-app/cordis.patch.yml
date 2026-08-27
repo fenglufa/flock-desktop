@@ -1,0 +1,8 @@
+# @flock/dsh-app bundle patch
+#
+# 作为 flock profile 的一个激活层（bundle）：注册 flock-app 插件行。
+# 由 `dsh plugin add <路径>` 自动把本包加入 profile 的 dsh.profile.bundles，
+# 下次启动即作为 profile 层激活。
+- insert:
+    - id: flock-app
+      name: '@flock/dsh-app'

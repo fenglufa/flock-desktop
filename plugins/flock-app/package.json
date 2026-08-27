@@ -1,0 +1,14 @@
+{
+  "name": "@flock/dsh-app",
+  "version": "0.1.0",
+  "description": "Flock 产品域插件（host）：注册 /flock/v1 HTTP API（B1 先 health），后续承接 conversations CRUD / SQLite / SSE 封装。作为 dsh bundle 被 flock profile 加载。",
+  "type": "module",
+  "private": true,
+  "main": "index.js",
+  "files": ["index.js", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
