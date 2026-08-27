@@ -380,8 +380,11 @@ watch(
         </div>
       </div>
 
-      <!-- 输入区 -->
-      <div v-if="!current.showBoard && !current.showAgent && !current.showKnowledge" class="composer">
+      <!-- 输入区：空态首页用中间大框（上面），一旦开始对话/新建才显示底部 composer -->
+      <div
+        v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge"
+        class="composer"
+      >
         <div class="tools">
           <span v-for="t in current.tools" :key="t" class="tchip">{{ t }}</span>
         </div>
