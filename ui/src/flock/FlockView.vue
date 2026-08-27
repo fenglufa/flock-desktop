@@ -115,22 +115,22 @@ async function openExistingInbox(item: ListItem) {
 /** 发送一条消息（真实后端 + SSE 流式）。 */
 async function sendInboxText(content: string) {
   if (streaming.value) return;
-  let conv = conversations.value.find((c) => c.id === activeConvId.value);
-  if (!conv) {
-    const r = await createConversation({ kind: "inbox", title: content.slice(0, 14) });
-    conv = r.conversation;
-    conversations.value.unshift(conv);
-  }
-  activeConvId.value = conv.id;
-  inboxStarted.value = true;
-  sessionTitle.value = conv.title || "新会话";
-
-  // 本地立即显示 user 消息
-  msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
-  streaming.value = true;
-  streamingText.value = "";
-  const lastConv = conv;
   try {
+    let conv = conversations.value.find((c) => c.id === activeConvId.value);
+    if (!conv) {
+      const r = await createConversation({ kind: "inbox", title: content.slice(0, 14) });
+      conv = r.conversation;
+      conversations.value.unshift(conv);
+    }
+    activeConvId.value = conv.id;
+    inboxStarted.value = true;
+    sessionTitle.value = conv.title || "新会话";
+
+    // 本地立即显示 user 消息
+    msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
+    streaming.value = true;
+    streamingText.value = "";
+    const lastConv = conv;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
       if (ev.type === "delta") {
         streamingText.value += ev.text;
@@ -151,7 +151,15 @@ async function sendInboxText(content: string) {
       }
     });
   } catch (e) {
-    msgs.value.push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${String(e)}`, createdAt: Date.now() });
+    // 任何发送/建会话失败都要可见，绝不能静默（否则表现为「无任何反应」）。
+    msgs.value.push({
+      id: `err-${Date.now()}`,
+      conversationId: activeConvId.value ?? "",
+      role: "assistant",
+      content: `⚠ 发送失败: ${e instanceof Error ? e.message : String(e)}`,
+      createdAt: Date.now(),
+    });
+    console.error("send failed:", e);
   } finally {
     streaming.value = false;
     streamingText.value = "";
