@@ -26,6 +26,7 @@ fn build_menu(app: &tauri::App) -> tauri::Result<()> {
         .item(&PredefinedMenuItem::about(h, None, None)?)
         .separator()
         .item(&MenuItem::with_id(h, "open-logs", "打开日志目录", true, None::<&str>)?)
+        .item(&MenuItem::with_id(h, "open-dsh-web", "打开官方 DSH Web", true, None::<&str>)?)
         .separator()
         .item(&PredefinedMenuItem::quit(h, Some("退出 Flock"))?)
         .build()?;
@@ -204,6 +205,25 @@ pub fn run() {
                 let state = app.state::<crate::paths::AppPaths>();
                 let dir = state.logs_dir.clone();
                 let _ = std::process::Command::new("open").arg(&dir).status();
+            }
+            "open-dsh-web" => {
+                // Debug entry to the official dsh web UI (B-7), rendered in the
+                // same window. Come back via the View -> Reload menu.
+                if let Some(url) = app
+                    .state::<AppState>()
+                    .supervisor
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|s| s.status().dsh_base_url)
+                    .flatten()
+                {
+                    if let Some(w) = app.get_webview_window("main") {
+                        if let Ok(u) = tauri::Url::parse(&url) {
+                            let _ = w.navigate(u);
+                        }
+                    }
+                }
             }
             _ => {}
         })

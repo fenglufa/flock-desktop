@@ -1,0 +1,40 @@
+/* Global Flock UI shell (used by FlockView). The Splash keeps its own scoped
+   styles. Variables mirror docs/index.html so the design stays consistent. */
+:root {
+  --bg: #0f1115;
+  --bg-elev: #161a22;
+  --bg-sidebar: #12151c;
+  --bg-list: #14181f;
+  --border: #232833;
+  --text: #e8eaed;
+  --muted: #8b93a7;
+  --dim: #5c6578;
+  --accent: #6c8cff;
+  --soft: rgba(108, 140, 255, 0.14);
+  --green: #3dd68c;
+  --amber: #f5b942;
+  --rose: #f07178;
+  --agent: #a78bfa;
+  --human: #5ecfff;
+  --font: "Inter", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  font-family: var(--font);
+  background: #080a0e;
+  color: var(--text);
+  height: 100vh;
+  overflow: hidden;
+}

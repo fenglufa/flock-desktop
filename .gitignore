@@ -26,5 +26,10 @@ keys/
 # Build output
 dist/
 
+# TypeScript build info / tsc -b emit of vite.config
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+
 # Editor / tool metadata
 .reasonix/

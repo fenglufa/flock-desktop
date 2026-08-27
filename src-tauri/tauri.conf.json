@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "com.flock.desktop",
   "build": {
-    "frontendDist": "../ui-splash"
+    "beforeDevCommand": "cd ui && npm run dev",
+    "beforeBuildCommand": "cd ui && npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../ui/dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -37,7 +40,7 @@
       "icons/icon.ico"
     ],
     "category": "DeveloperTool",
-    "shortDescription": "Flock desktop runtime",
-    "longDescription": "Flock is a local-first human & agent collaboration workspace. Stage A ships the desktop runtime shell: it runs the DeepSeek Harness (DSH) backend locally and wraps the official dsh web UI in a native window with a menu bar, tray, and crash recovery."
+    "shortDescription": "Flock desktop",
+    "longDescription": "Flock is a local-first human & agent collaboration workspace. It runs the DeepSeek Harness (DSH) backend locally and provides a native Flock UI (conversations, channels, boards, knowledge, agents) on top, with a menu bar, tray, and crash recovery."
   }
 }

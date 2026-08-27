@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flock</title>
+  <style>
+    :root {
+      --bg: #0f1115; --bg-elev: #161a22; --bg-sidebar: #12151c; --bg-list: #14181f;
+      --border: #232833; --text: #e8eaed; --muted: #8b93a7; --dim: #5c6578;
+      --accent: #6c8cff; --soft: rgba(108,140,255,.14);
+      --green: #3dd68c; --amber: #f5b942; --rose: #f07178;
+      --agent: #a78bfa; --human: #5ecfff;
+      --font: "Inter","SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font); background: #080a0e; color: var(--text); height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
+    .chrome { height: 36px; background: var(--bg-elev); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 14px; gap: 8px; font-size: 12px; color: var(--muted); }
+    .d { width: 10px; height: 10px; border-radius: 50%; }
+    .d.r { background: #ff5f57; } .d.y { background: #febc2e; } .d.g { background: #28c840; }
+    .tag { margin-left: auto; background: var(--soft); color: var(--accent); padding: 2px 10px; border-radius: 99px; font-weight: 600; }
+    .shell { flex: 1; display: grid; grid-template-columns: 76px 292px 1fr; min-height: 0; }
+    .nav { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 4px; }
+    .brand { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(145deg,#6c8cff,#a78bfa); display: grid; place-items: center; font-weight: 800; font-size: 11px; margin-bottom: 14px; box-shadow: 0 4px 16px rgba(108,140,255,.35); }
+    .nb { width: 56px; padding: 8px 0 6px; border: 0; background: 0; color: var(--muted); border-radius: 10px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10px; position: relative; }
+    .nb:hover { background: rgba(255,255,255,.04); color: var(--text); }
+    .nb.on { background: var(--soft); color: var(--accent); }
+    .nb .ico { font-size: 17px; }
+    .badge { position: absolute; top: 4px; right: 8px; min-width: 14px; height: 14px; padding: 0 4px; border-radius: 99px; background: var(--rose); color: #fff; font-size: 9px; line-height: 14px; }
+    .spacer { flex: 1; }
+    .user-wrap { position: relative; }
+    .uav { width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--border); background: linear-gradient(145deg,#1a2e38,#2a4a58); color: var(--human); font-weight: 700; cursor: pointer; }
+    .umenu { display: none; position: absolute; left: 52px; bottom: 0; width: 228px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 8px; z-index: 40; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+    .umenu.show { display: block; }
+    .umenu .card { padding: 10px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+    .umenu .n { font-weight: 650; font-size: 13px; }
+    .umenu .e { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .umenu button { width: 100%; text-align: left; border: 0; background: 0; color: var(--text); padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .umenu button:hover { background: rgba(255,255,255,.05); }
+    .umenu .danger { color: var(--rose); }
+    .list { background: var(--bg-list); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .lh { padding: 14px 14px 10px; border-bottom: 1px solid var(--border); }
+    .lh h2 { font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 10px; }
+    .newbtn { width: 100%; border: 1px dashed #2c3340; background: transparent; color: var(--accent); padding: 8px; border-radius: 8px; cursor: pointer; font-size: 13px; margin-bottom: 8px; }
+    .newbtn:hover { background: var(--soft); }
+    .search { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; color: var(--text); font-size: 13px; outline: 0; }
+    .scroll { flex: 1; overflow: auto; padding: 8px; }
+    .item { display: flex; gap: 10px; padding: 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; }
+    .item:hover { background: rgba(255,255,255,.03); }
+    .item.on { background: var(--soft); border-color: rgba(108,140,255,.25); }
+    .aw { position: relative; flex-shrink: 0; }
+    .av { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+    .av.ch { background: #1e2a44; color: var(--accent); }
+    .av.ag { background: #2a2240; color: var(--agent); }
+    .av.fl { background: linear-gradient(145deg,#6c8cff,#a78bfa); color: #fff; font-size: 10px; }
+    .st { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg-list); }
+    .st.idle { background: var(--green); } .st.wait { background: var(--amber); } .st.fail { background: var(--rose); }
+    .ib { min-width: 0; flex: 1; }
+    .it { display: flex; justify-content: space-between; gap: 8px; }
+    .itit { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .itm { font-size: 11px; color: var(--dim); }
+    .isub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .chip { display: inline-flex; font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-top: 6px; }
+    .chip.wait { color: var(--amber); background: rgba(245,185,66,.12); }
+    .chip.fail { color: var(--rose); background: rgba(240,113,120,.12); }
+    .chip.run { color: var(--green); background: rgba(61,214,140,.1); }
+    .main { background: var(--bg); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .top { min-height: 52px; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 18px; gap: 12px; }
+    .tt { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+    .hash { color: var(--accent); }
+    .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 3px 8px; border-radius: 99px; background: rgba(255,255,255,.05); color: var(--muted); display: flex; align-items: center; gap: 5px; }
+    .pill .s { width: 6px; height: 6px; border-radius: 50%; }
+    .agp { color: var(--agent); }
+    .tabs { margin-left: auto; display: flex; background: var(--bg-elev); border-radius: 8px; padding: 3px; border: 1px solid var(--border); }
+    .tabs.hide { visibility: hidden; }
+    .tab { border: 0; background: 0; color: var(--muted); font-size: 12.5px; padding: 6px 14px; border-radius: 6px; cursor: pointer; }
+    .tab.on { background: var(--soft); color: var(--accent); }
+    .banner { display: none; align-items: center; gap: 10px; padding: 8px 18px; font-size: 12.5px; color: var(--amber); background: rgba(245,185,66,.1); border-bottom: 1px solid rgba(245,185,66,.25); }
+    .banner.show { display: flex; }
+    .banner.fail { background: rgba(240,113,120,.1); border-color: rgba(240,113,120,.25); color: var(--rose); }
+    .banner button { margin-left: auto; border: 1px solid currentColor; background: 0; color: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+    .content { flex: 1; overflow: auto; padding: 20px 24px; position: relative; }
+    .msg { display: flex; gap: 12px; margin-bottom: 16px; max-width: 78%; }
+    .msg.human { margin-left: auto; flex-direction: row-reverse; }
+    .msg .ma { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+    .msg.human .ma { background: #1a2e38; color: var(--human); }
+    .msg.agent .ma { background: #2a2240; color: var(--agent); }
+    .msg.flock .ma { background: linear-gradient(145deg,#6c8cff,#a78bfa); color: #fff; font-size: 9px; }
+    .msg.system { max-width: 100%; }
+    .msg.system .ma { background: #2a2e38; color: var(--muted); }
+    .meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .msg.human .meta { text-align: right; }
+    .meta strong { color: var(--text); }
+    .bub { font-size: 14px; line-height: 1.55; }
+    .msg.human .bub { background: var(--soft); padding: 10px 12px; border-radius: 12px 12px 4px 12px; }
+    .genui { margin-top: 10px; padding: 12px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; max-width: 420px; }
+    .genui p { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+    .ga { display: flex; gap: 8px; }
+    .ga button { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; font-size: 13px; }
+    .ga .pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    /* empty home like screenshot */
+    .home { display: none; height: 100%; align-items: center; justify-content: center; }
+    .home.show { display: flex; }
+    .home-inner { width: min(720px, 100%); text-align: center; padding-bottom: 40px; }
+    .greet { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 28px; }
+    .box {
+      text-align: left; background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25);
+    }
+    .proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; }
+    .home-ta {
+      width: 100%; min-height: 72px; resize: none; border: 0; outline: 0;
+      background: transparent; color: var(--text); font: inherit; font-size: 15px; padding: 8px 12px;
+    }
+    .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
+    .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    .send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; }
+    .send-round.on { background: var(--accent); }
+    .sugs { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+    .sug { border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 99px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+    .sug:hover { color: var(--text); border-color: #3a4252; }
+    .board { display: none; grid-template-columns: repeat(4, minmax(160px,1fr)); gap: 12px; }
+    .board.show { display: grid; }
+    .col { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; min-height: 240px; }
+    .col h3 { padding: 10px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+    .kc { margin: 8px; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+    .kc .w { margin-top: 8px; font-size: 11px; color: var(--agent); }
+    .kc .w.h { color: var(--human); }
+    .agent-page { display: none; }
+    .agent-page.show { display: block; }
+    .agent-head { display: flex; gap: 16px; align-items: flex-start; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+    .bigav { width: 64px; height: 64px; border-radius: 16px; background: #2a2240; color: var(--agent); display: grid; place-items: center; font-size: 24px; font-weight: 700; position: relative; }
+    .ah { flex: 1; }
+    .ah h1 { font-size: 22px; margin-bottom: 4px; }
+    .role { color: var(--agent); font-size: 13px; margin-bottom: 8px; }
+    .desc { color: var(--muted); font-size: 14px; line-height: 1.55; }
+    .meta-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    .actions { display: flex; gap: 8px; }
+    .btn { border: 1px solid var(--border); background: var(--bg-elev); color: var(--text); padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn.danger { color: var(--rose); }
+    .sec-title { font-size: 13px; color: var(--muted); margin: 8px 0 10px; font-weight: 600; }
+    .task { display: flex; justify-content: space-between; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--bg-elev); }
+    .composer { border-top: 1px solid var(--border); padding: 12px 18px 16px; }
+    .composer.hide { display: none; }
+    .tools { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+    .tchip { font-size: 12px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); }
+    .row { display: flex; gap: 10px; align-items: flex-end; }
+    .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
+    .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
+    .ok { color: var(--green); }
+  </style>
+</head>
+<body>
+  <div class="chrome">
+    <span class="d r"></span><span class="d y"></span><span class="d g"></span>
+    <span style="margin-left:8px">Flock v0.1.0</span>
+  </div>
+  <div class="shell">
+    <nav class="nav">
+      <div class="brand">FL</div>
+      <button class="nb on" data-nav="inbox"><span class="ico">✦</span>对话</button>
+      <button class="nb" data-nav="dms"><span class="ico">✉</span>消息<span class="badge">2</span></button>
+      <button class="nb" data-nav="channels"><span class="ico">#</span>频道</button>
+      <button class="nb" data-nav="boards"><span class="ico">▣</span>看板</button>
+      <button class="nb" data-nav="knowledge"><span class="ico">☰</span>知识</button>
+      <button class="nb" data-nav="agents"><span class="ico">◎</span>Agents</button>
+      <div class="spacer"></div>
+      <div class="user-wrap">
+        <button class="uav" id="userBtn" type="button">你</button>
+        <div class="umenu" id="userMenu">
+          <div class="card"><div class="n">你 · 5421</div><div class="e">you@flock.local · 本机</div></div>
+          <button type="button">设置</button>
+          <button type="button">个人资料</button>
+          <button type="button">打开官方 DSH Web</button>
+          <button type="button" class="danger">退出 Flock</button>
+        </div>
+      </div>
+    </nav>
+    <aside class="list">
+      <div class="lh">
+        <h2 id="listTitle">最近对话</h2>
+        <button class="newbtn" id="newBtn" type="button">＋ 新建会话</button>
+        <input class="search" placeholder="搜索…" />
+      </div>
+      <div class="scroll" id="listScroll"></div>
+    </aside>
+    <main class="main">
+      <div class="top" id="topbar">
+        <div class="tt"><span class="hash" id="pfx">✦</span><span id="cname">Flock</span></div>
+        <div class="pills" id="pills"></div>
+        <div class="tabs hide" id="tabs">
+          <button class="tab on" data-view="chat">对话</button>
+          <button class="tab" data-view="board">看板</button>
+          <button class="tab" data-view="knowledge">知识</button>
+        </div>
+      </div>
+      <div class="banner" id="banner"></div>
+      <div class="content" id="content">
+        <div class="home show" id="home">
+          <div class="home-inner">
+            <div class="greet" id="greet">中午好呀，要不要先休息一下</div>
+            <div class="box">
+              <div class="proj">📁 选择项目 ▾</div>
+              <textarea class="home-ta" id="homeTa" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力"></textarea>
+              <div class="box-bar">
+                <span class="mini">＋</span>
+                <span class="mini">◎ 计划模式 ▾</span>
+                <span class="mini" style="margin-left:auto">管理模型 ▾</span>
+                <button class="send-round" id="homeSend" type="button">↑</button>
+              </div>
+            </div>
+            <div class="sugs">
+              <button class="sug" type="button">周报总结</button>
+              <button class="sug" type="button">报错修复</button>
+              <button class="sug" type="button">PPT 制作</button>
+              <button class="sug" type="button">闲时任务</button>
+            </div>
+          </div>
+        </div>
+        <div id="chatView"></div>
+        <div class="board" id="boardView">
+          <div class="col"><h3>待办 <span>2</span></h3><div class="kc">FAQ 内容整理<div class="w h">你 · 排队</div></div><div class="kc">收集竞品定价<div class="w">Atlas · 排队</div></div></div>
+          <div class="col"><h3>进行中 <span>2</span></h3><div class="kc">首屏文案结构<div class="w">Nova · Running</div></div><div class="kc">落地页骨架<div class="w">Atlas · Failed</div></div></div>
+          <div class="col"><h3>待审 <span>1</span></h3><div class="kc">旧版首屏对比<div class="w h">你 · Review</div></div></div>
+          <div class="col"><h3>完成 <span>1</span></h3><div class="kc">项目频道建立<div class="w h">你 · Done</div></div></div>
+        </div>
+        <div class="agent-page" id="agentPage">
+          <div class="agent-head">
+            <div class="bigav">N<span class="st wait" style="right:2px;bottom:2px;border-color:var(--bg)"></span></div>
+            <div class="ah">
+              <h1>Nova</h1>
+              <div class="role">写作同事 · 结构 / 语气 / 文案</div>
+              <div class="desc">负责把讨论收成可发表的结构与文案。默认不改事实，只改表达。适合频道里的「待审」环节。</div>
+              <div class="meta-row">
+                <span class="pill">模型 · DeepSeek-V4</span>
+                <span class="pill agp">状态 · 等待你确认</span>
+                <span class="pill">Skills · 写作 / 摘要</span>
+              </div>
+            </div>
+            <div class="actions">
+              <button class="btn pri" type="button">发起会话</button>
+              <button class="btn" type="button">编辑</button>
+              <button class="btn danger" type="button">删除</button>
+            </div>
+          </div>
+          <div class="sec-title">进行中的任务</div>
+          <div class="task"><div>首屏文案结构 · #官网改版</div><span class="chip wait">等待确认</span></div>
+          <div class="task"><div>定价页对比文案</div><span class="chip run">Running</span></div>
+        </div>
+        <div id="knowledgeView" style="display:none;color:var(--muted);font-size:14px;line-height:1.6">
+          <p style="color:var(--text);margin-bottom:10px"><strong>品牌与设计</strong></p>
+          <p>品牌规范 v2.pdf</p><p>竞品调研-摘要.md</p>
+        </div>
+      </div>
+      <div class="composer hide" id="composer">
+        <div class="tools" id="tools"></div>
+        <div class="row">
+          <textarea class="cta" id="composerInput" rows="2"></textarea>
+          <button class="go" type="button" id="sendBtn">发送</button>
+        </div>
+      </div>
+    </main>
+  </div>
+  <div class="bar"><span class="ok">● DSH Runtime 已连接</span><span>127.0.0.1:52341</span></div>
+  <script>
+    function hourGreet() {
+      const h = new Date().getHours();
+      if (h < 6) return '夜深了，要不要先把最要紧的一件事说完';
+      if (h < 12) return '早上好，今天想先处理哪一件';
+      if (h < 14) return '中午好呀，要不要先休息一下';
+      if (h < 18) return '下午好，从哪件小事开始';
+      return '晚上好，还有什么需要收尾的';
+    }
+    document.getElementById('greet').textContent = hourGreet();
+
+    const views = {
+      inbox: {
+        title: '最近对话', newLabel: '＋ 新建会话', prefix: '✦', name: 'Flock',
+        pills: '<span class="pill">默认助手</span>', tabs: false,
+        placeholder: '继续提问…', tools: ['附加文件', '转给 Nova', '升级为频道'],
+        home: true, banner: null,
+        list: [
+          { kind: 'flock', title: '润色这段招聘 JD', sub: 'Flock：已压到 180 字', time: '昨天' },
+          { kind: 'flock', title: '这段报错是什么意思', sub: 'Flock：端口被占用', time: '周一' }
+        ]
+      },
+      dms: {
+        title: '消息', newLabel: '＋ 新的私信', prefix: '@', name: 'Nova',
+        pills: '<span class="pill agp"><span class="s" style="background:var(--amber)"></span>Nova · 等待你</span>',
+        tabs: false, placeholder: '给 Nova 发消息或派活…', tools: ['@ Nova', '创建看板任务'],
+        home: false,
+        banner: { type: 'wait', text: 'Nova 等待确认 — 是否采用三档定价对比', action: '去确认' },
+        list: [
+          { kind: 'agent', title: 'Nova', sub: '等你确认三档定价对比', time: '10:06', status: 'wait', task: 'wait', taskLabel: '等待确认', active: true },
+          { kind: 'agent', title: 'Atlas', sub: '骨架 Run 失败', time: '10:04', status: 'fail', task: 'fail', taskLabel: '失败' }
+        ],
+        messages: '<div class="msg agent"><div class="ma">N</div><div><div class="meta"><strong>Nova</strong> · 主动消息 · 10:06</div><div class="bub">首屏文案结构草稿好了。要写进看板待审吗？</div><div class="genui"><p>任务状态：等待确认</p><div class="ga"><button type="button" class="pri">采用并入待审</button><button type="button">只要两档</button></div></div></div></div>'
+      },
+      channels: {
+        title: '频道', newLabel: '＋ 新建频道', prefix: '#', name: '官网改版',
+        pills: '<span class="pill"><span class="s" style="background:var(--green)"></span>你</span><span class="pill agp"><span class="s" style="background:var(--amber)"></span>Nova</span><span class="pill agp"><span class="s" style="background:var(--rose)"></span>Atlas</span>',
+        tabs: true, placeholder: '写消息或派任务…', tools: ['@ 成员', '附加文件', '□ 同时创建看板任务'],
+        home: false,
+        banner: { type: 'fail', text: 'SYSTEM · Atlas「落地页骨架」失败', action: '重试' },
+        list: [
+          { kind: 'channel', title: '官网改版', sub: 'Atlas 任务失败', time: '10:04', active: true },
+          { kind: 'channel', title: 'Q3 内容日历', sub: '下周选题先定 5 条', time: '昨天' }
+        ],
+        messages: '<div class="msg human"><div class="ma">你</div><div><div class="meta"><strong>你</strong> · 10:02</div><div class="bub">这周要把官网首屏和定价页改完。Nova 出文案，Atlas 跟骨架。</div></div></div><div class="msg system"><div class="ma">S</div><div><div class="meta"><strong>系统</strong></div><div class="bub" style="color:var(--muted)">任务已指派 · Nova Running · Atlas Failed</div></div></div>'
+      },
+      boards: {
+        title: '看板', newLabel: '＋ 新建看板', prefix: '▣', name: '官网改版',
+        pills: '<span class="pill">任务状态在卡片上</span>', tabs: true,
+        placeholder: '添加任务…', tools: ['指派成员'], home: false, banner: null, showBoard: true,
+        list: [
+          { kind: 'channel', title: '官网改版', sub: '6 个任务', active: true },
+          { kind: 'channel', title: '内容日历', sub: '3 个任务' }
+        ]
+      },
+      knowledge: {
+        title: '知识库', newLabel: '＋ 新建目录 / 文档', prefix: '☰', name: '品牌与设计',
+        pills: '<span class="pill">可注入频道上下文</span>', tabs: false,
+        placeholder: '问知识库…', tools: ['上传'], home: false, banner: null, showKnowledge: true,
+        list: [
+          { kind: 'channel', title: '品牌与设计', sub: '12 个文档', active: true },
+          { kind: 'channel', title: '产品规格', sub: '5 个文档' }
+        ]
+      },
+      agents: {
+        title: 'Agents', newLabel: '＋ 新建 Agent', prefix: '◎', name: 'Nova',
+        pills: '', tabs: false, placeholder: '', tools: [], home: false, banner: null, showAgent: true,
+        list: [
+          { kind: 'agent', title: 'Nova', sub: '写作 · 结构 · 语气', status: 'wait', task: 'wait', taskLabel: '等待确认', active: true },
+          { kind: 'agent', title: 'Atlas', sub: '实现 · 页面 · 脚本', status: 'fail', task: 'fail', taskLabel: '失败' }
+        ]
+      }
+    };
+
+    let inboxStarted = false;
+
+    function renderList(mode) {
+      const v = views[mode];
+      document.getElementById('listTitle').textContent = v.title;
+      document.getElementById('newBtn').textContent = v.newLabel;
+      const el = document.getElementById('listScroll');
+      el.innerHTML = '';
+      v.list.forEach((item, idx) => {
+        const div = document.createElement('div');
+        const isOn = mode === 'inbox' ? (!inboxStarted && idx === -1) : !!item.active;
+        div.className = 'item' + (item.active && mode !== 'inbox' ? ' on' : '');
+        if (mode === 'inbox' && inboxStarted && idx === 0) div.className = 'item on';
+        const klass = item.kind === 'flock' ? 'fl' : item.kind === 'agent' ? 'ag' : 'ch';
+        const letter = item.kind === 'flock' ? 'FL' : item.kind === 'channel' ? '#' : item.title.slice(0,1);
+        const st = item.status ? '<span class="st ' + item.status + '"></span>' : '';
+        const chip = item.task ? '<div class="chip ' + item.task + '">' + item.taskLabel + '</div>' : '';
+        div.innerHTML = '<div class="aw"><div class="av ' + klass + '">' + letter + '</div>' + st + '</div><div class="ib"><div class="it"><span class="itit">' + item.title + '</span><span class="itm">' + (item.time||'') + '</span></div><div class="isub">' + item.sub + '</div>' + chip + '</div>';
+        if (mode === 'inbox') {
+          div.addEventListener('click', () => openExistingInbox(item));
+        }
+        el.appendChild(div);
+      });
+    }
+
+    function hideAllMain() {
+      document.getElementById('home').classList.remove('show');
+      document.getElementById('chatView').style.display = 'none';
+      document.getElementById('boardView').classList.remove('show');
+      document.getElementById('agentPage').classList.remove('show');
+      document.getElementById('knowledgeView').style.display = 'none';
+      document.getElementById('composer').classList.add('hide');
+      document.getElementById('topbar').style.display = '';
+    }
+
+    function applyMain(mode) {
+      const v = views[mode];
+      document.getElementById('pfx').textContent = v.prefix;
+      document.getElementById('cname').textContent = v.name;
+      document.getElementById('pills').innerHTML = v.pills;
+      document.getElementById('tabs').classList.toggle('hide', !v.tabs);
+      document.getElementById('composerInput').placeholder = v.placeholder || '';
+      document.getElementById('tools').innerHTML = (v.tools || []).map(t => '<span class="tchip">' + t + '</span>').join('');
+      const banner = document.getElementById('banner');
+      if (v.banner) {
+        banner.className = 'banner show' + (v.banner.type === 'fail' ? ' fail' : '');
+        banner.innerHTML = '<span>' + v.banner.text + '</span><button type="button">' + v.banner.action + '</button>';
+        banner.querySelector('button').onclick = () => banner.classList.remove('show');
+      } else { banner.className = 'banner'; banner.innerHTML = ''; }
+
+      hideAllMain();
+      if (mode === 'inbox' && !inboxStarted) {
+        document.getElementById('home').classList.add('show');
+        document.getElementById('topbar').style.display = 'none';
+        return;
+      }
+      document.getElementById('composer').classList.toggle('hide', !!v.showAgent || !!v.showBoard || !!v.showKnowledge);
+      if (v.showBoard) document.getElementById('boardView').classList.add('show');
+      else if (v.showKnowledge) document.getElementById('knowledgeView').style.display = 'block';
+      else if (v.showAgent) document.getElementById('agentPage').classList.add('show');
+      else {
+        document.getElementById('chatView').style.display = 'block';
+        document.getElementById('chatView').innerHTML = v.messages || '';
+        document.getElementById('composer').classList.remove('hide');
+      }
+    }
+
+    function startInbox(text) {
+      inboxStarted = true;
+      const q = text || document.getElementById('homeTa').value || '帮我润色这段招聘 JD，短一点。';
+      views.inbox.messages =
+        '<div class="msg human"><div class="ma">你</div><div><div class="meta"><strong>你</strong> · 刚刚</div><div class="bub">' + q + '</div></div></div>' +
+        '<div class="msg flock"><div class="ma">FL</div><div><div class="meta"><strong>Flock</strong> · 默认助手</div><div class="bub">好的，我先按更克制的语气改一版。需要的话可以转给 Nova 做固定写作同事。</div><div class="genui"><p>继续在对话里改，或交给专职 Agent。</p><div class="ga"><button type="button">继续改</button><button type="button" class="pri">转给 Nova</button></div></div></div></div>';
+      views.inbox.list.unshift({ kind: 'flock', title: q.slice(0, 16), sub: '进行中', time: '刚刚', active: true });
+      hideAllMain();
+      document.getElementById('topbar').style.display = '';
+      document.getElementById('chatView').style.display = 'block';
+      document.getElementById('chatView').innerHTML = views.inbox.messages;
+      document.getElementById('composer').classList.remove('hide');
+      document.getElementById('pfx').textContent = '✦';
+      document.getElementById('cname').textContent = q.slice(0, 16);
+      document.getElementById('pills').innerHTML = '<span class="pill">默认助手</span>';
+      renderList('inbox');
+    }
+
+    function openExistingInbox(item) {
+      inboxStarted = true;
+      startInbox(item.title);
+    }
+
+    document.getElementById('homeSend').onclick = () => startInbox();
+    document.getElementById('sendBtn').onclick = () => {
+      const t = document.getElementById('composerInput').value.trim();
+      if (!t) return;
+      const box = document.getElementById('chatView');
+      box.insertAdjacentHTML('beforeend', '<div class="msg human"><div class="ma">你</div><div><div class="meta"><strong>你</strong> · 刚刚</div><div class="bub">' + t + '</div></div></div>');
+      document.getElementById('composerInput').value = '';
+      box.parentElement.scrollTop = box.parentElement.scrollHeight;
+    };
+    document.querySelectorAll('.sug').forEach(s => s.onclick = () => startInbox(s.textContent));
+    document.getElementById('newBtn').onclick = () => {
+      const mode = document.querySelector('.nb.on').dataset.nav;
+      if (mode === 'inbox') {
+        inboxStarted = false;
+        document.getElementById('homeTa').value = '';
+        applyMain('inbox');
+        renderList('inbox');
+      }
+    };
+
+    document.querySelectorAll('.nb').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.nb').forEach(b => b.classList.remove('on'));
+        btn.classList.add('on');
+        renderList(btn.dataset.nav);
+        applyMain(btn.dataset.nav);
+      };
+    });
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.onclick = () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
+        tab.classList.add('on');
+        const v = tab.dataset.view;
+        document.getElementById('chatView').style.display = v === 'chat' ? 'block' : 'none';
+        document.getElementById('boardView').classList.toggle('show', v === 'board');
+        document.getElementById('knowledgeView').style.display = v === 'knowledge' ? 'block' : 'none';
+        document.getElementById('composer').classList.toggle('hide', v !== 'chat');
+      };
+    });
+    const userBtn = document.getElementById('userBtn'), userMenu = document.getElementById('userMenu');
+    userBtn.onclick = e => { e.stopPropagation(); userMenu.classList.toggle('show'); };
+    document.onclick = () => userMenu.classList.remove('show');
+
+    renderList('inbox');
+    applyMain('inbox');
+  </script>
+</body>
+</html>
