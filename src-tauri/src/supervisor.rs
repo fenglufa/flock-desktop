@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::credentials;
 use crate::dsh_sidecar::{self, SpawnedDsh};
 use crate::paths::{self, AppPaths};
 use crate::ports;
+use crate::state::AppState;
 
 // Tunables (PRD attachment A-ENG §8.2).
 const MAX_CONSECUTIVE_FAIL: u32 = 5;
@@ -103,6 +104,21 @@ impl Supervisor {
 
     pub fn status(&self) -> RuntimeStatus {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Record the ready address into the live status AND broadcast it, so the
+    /// UI gets `dshBaseUrl`/`dshPort` from the status channel too (not only the
+    /// one-shot `runtime://ready` event, which can be missed).
+    fn set_ready(&self, spawned: &SpawnedDsh) {
+        {
+            let mut st = self.status.lock().unwrap();
+            st.phase = RuntimePhase::Ready;
+            st.dsh_port = Some(spawned.port);
+            st.dsh_base_url = Some(spawned.base_url.clone());
+            st.pid = Some(spawned.pid);
+        }
+        let current = self.status.lock().unwrap().clone();
+        let _ = self.app.emit(EV_STATUS, &current);
     }
 
     /// Kick off the watchdog if nothing is running yet. If there is no API
@@ -357,6 +373,17 @@ fn mark_ready(app: &AppHandle, paths: &AppPaths, spawned: &SpawnedDsh, restart: 
         EV_READY,
         serde_json::json!({ "url": spawned.base_url, "port": spawned.port }),
     );
+
+    // Update the live status with the real address and re-emit it, so the UI is
+    // guaranteed a `dshBaseUrl`/`dshPort` even if the one-shot ready event is
+    // missed (fixes the front-end falling back to a wrong 127.0.0.1:3080).
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(sup) = state.supervisor.lock().unwrap().as_ref() {
+            sup.set_ready(spawned);
+            return;
+        }
+    }
+    // Fallback (no supervisor in state yet): broadcast as before.
     emit_status(
         app,
         RuntimePhase::Ready,
