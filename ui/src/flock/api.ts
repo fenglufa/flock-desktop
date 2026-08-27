@@ -1,0 +1,116 @@
+// Flock UI 到 Flock Server（/flock/v1）的客户端。
+// 基址 = DSH 端口（runtime.dshBaseUrl）；SSE 用 fetch + ReadableStream 解析（POST 不能走 EventSource）。
+
+import { useRuntimeStatus } from "../runtime";
+
+export interface Conversation {
+  id: string;
+  kind: "inbox" | "dm" | "channel";
+  agentId?: string;
+  dshSessionId?: string;
+  title: string;
+  status: "idle" | "running" | "error";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FlockMessage {
+  id: string;
+  conversationId: string;
+  role: "user" | "assistant" | "system" | "agent";
+  content: string;
+  createdAt: number;
+}
+
+/** SSE 事件帧（后端 /flock/v1 SSE 契约）。 */
+export type StreamEvent =
+  | { type: "message_start"; conversationId: string; userMessageId: string }
+  | { type: "delta"; conversationId: string; text: string }
+  | { type: "message_end"; conversationId: string }
+  | { type: "run_status"; conversationId: string; status: "idle" | "running" | "error" }
+  | { type: "error"; message: string; conversationId?: string };
+
+function baseUrl(): string {
+  const status = useRuntimeStatus();
+  const base = status.dshBaseUrl;
+  return (base && base.replace(/\/$/, "")) || "http://127.0.0.1:3080";
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${baseUrl()}${url}`, {
+    headers: { "content-type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) throw new Error(`flock api ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
+}
+
+export function listConversations(): Promise<{ ok: boolean; conversations: Conversation[] }> {
+  return json("/flock/v1/conversations");
+}
+
+export function createConversation(body?: {
+  kind?: string;
+  agentId?: string;
+  title?: string;
+}): Promise<{ ok: boolean; conversation: Conversation }> {
+  return json("/flock/v1/conversations", {
+    method: "POST",
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function listMessages(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; messages: FlockMessage[] }> {
+  return json(`/flock/v1/conversations/${conversationId}/messages`);
+}
+
+/** POST 消息并以 SSE 流式拿回复。onEvent 收到 message_start/delta/message_end/run_status/error。 */
+export async function sendMessageStreaming(
+  conversationId: string,
+  content: string,
+  onEvent: (ev: StreamEvent) => void,
+): Promise<void> {
+  const res = await fetch(`${baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    },
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) throw new Error(`flock stream ${res.status}: ${await res.text()}`);
+  const reader = res.body?.getReader();
+  if (!reader) {
+    onEvent({ type: "error", message: "no response body" });
+    return;
+  }
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const line = frame
+          .split("\n")
+          .find((l) => l.startsWith("data:"));
+        if (!line) continue;
+        const data = line.slice(5).trim();
+        if (!data) continue;
+        try {
+          onEvent(JSON.parse(data) as StreamEvent);
+        } catch {
+          /* 忽略解析失败的帧 */
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

@@ -62,6 +62,17 @@ async function handleV1(ctx, store, req, res) {
   const rest = (url.pathname.replace(/^\/flock\/v1\/?/, '') || '').split('/').filter(Boolean)
   const method = req.method ?? 'GET'
 
+  // 开发期 UI 可能独立端口（vite 1420 / 打包目录）而 /flock/v1 在 DSH loopback 端口，
+  // 属跨源请求：本机 loopback + trust fence 已把关，这里放行浏览器 CORS。
+  res.setHeader('access-control-allow-origin', '*')
+  res.setHeader('access-control-allow-headers', 'content-type, accept')
+  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+  if (method === 'OPTIONS') {
+    res.writeHead(204)
+    res.end()
+    return
+  }
+
   if (rest.length === 0 || (rest.length === 1 && rest[0] === 'health')) {
     writeJson(res, 200, { ok: true, service: 'flock-app' })
     return

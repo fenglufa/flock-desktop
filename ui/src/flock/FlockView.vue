@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
+import {
+  listConversations,
+  createConversation,
+  listMessages,
+  sendMessageStreaming,
+  type Conversation,
+  type FlockMessage,
+} from "./api";
 
 const runtime = useRuntimeStatus();
 
@@ -11,23 +19,60 @@ const homeInput = ref("");
 const composerInput = ref("");
 const userMenuOpen = ref(false);
 const sessionTitle = ref("");
-const sessionMessages = ref("");
 
-const current = computed(() => views[mode.value]);
+// 真实后端数据（inbox 对话）
+const conversations = ref<Conversation[]>([]);
+const activeConvId = ref<string | null>(null);
+const msgs = ref<FlockMessage[]>([]);
+const streaming = ref(false);
+const streamingText = ref("");
+
+const current = computed(() => {
+  const v = views[mode.value];
+  if (mode.value !== "inbox") return v;
+  // inbox 列表用后端会话（覆盖静态 mock）
+  const list: ListItem[] = conversations.value.map((c) => ({
+    kind: "flock",
+    title: c.title || "新会话",
+    sub: c.status === "error" ? "运行失败" : c.status === "running" ? "运行中…" : c.dshSessionId ? "对话" : "新会话",
+    time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+    status: c.status === "error" ? "fail" : c.status === "running" ? "wait" : undefined,
+    active: c.id === activeConvId.value,
+  }));
+  return { ...v, list };
+});
 
 const titleName = computed(() => {
   if (mode.value === "inbox" && !inboxStarted.value) return "Flock";
   return sessionTitle.value || current.value.name;
 });
 
+const currentMsgs = computed(() => {
+  if (mode.value !== "inbox") return [] as FlockMessage[];
+  if (!streaming.value) return msgs.value;
+  // 流式中：最后追加一条累积中的 assistant 消息
+  return [
+    ...msgs.value,
+    {
+      id: "__streaming__",
+      conversationId: activeConvId.value ?? "",
+      role: "assistant" as const,
+      content: streamingText.value,
+      createdAt: Date.now(),
+    },
+  ];
+});
+
 function switchMode(m: NavMode) {
   mode.value = m;
   sessionTitle.value = "";
-  sessionMessages.value = "";
+  msgs.value = [];
+  streaming.value = false;
+  streamingText.value = "";
 }
 
 function listItemClass(item: ListItem): string {
-  if (mode.value === "inbox" && inboxStarted.value && item.title === sessionTitle.value) return "item on";
+  if (mode.value === "inbox" && inboxStarted.value && item.active) return "item on";
   if (item.active && mode.value !== "inbox") return "item on";
   return "item";
 }
@@ -38,38 +83,103 @@ function letter(item: ListItem): string {
   return item.title.slice(0, 1);
 }
 
-function startInbox(text?: string) {
-  const q =
-    text ||
-    homeInput.value.trim() ||
-    "帮我润色这段招聘 JD，短一点。";
-  inboxStarted.value = true;
-  sessionTitle.value = q.slice(0, 16);
-  sessionMessages.value =
-    `<div class="msg human"><div class="ma">你</div><div><div class="meta"><strong>你</strong> · 刚刚</div><div class="bub">${q}</div></div></div>` +
-    `<div class="msg flock"><div class="ma">FL</div><div><div class="meta"><strong>Flock</strong> · 默认助手</div><div class="bub">好的，我先按更克制的语气改一版。需要的话可以转给 Nova 做固定写作同事。</div><div class="genui"><p>继续在对话里改，或交给专职 Agent。</p><div class="ga"><button type="button">继续改</button><button type="button" class="pri">转给 Nova</button></div></div></div></div>`;
-  mode.value = "inbox";
-  homeInput.value = "";
+async function refreshConversations() {
+  try {
+    const r = await listConversations();
+    conversations.value = r.conversations;
+  } catch (e) {
+    console.error("list conversations failed:", e);
+  }
 }
 
-function openExistingInbox(item: ListItem) {
+/** 打开一个已有会话：切到 inbox、拉历史。 */
+async function openConv(conv: Conversation) {
+  mode.value = "inbox";
   inboxStarted.value = true;
-  startInbox(item.title);
+  activeConvId.value = conv.id;
+  sessionTitle.value = conv.title || "新会话";
+  msgs.value = [];
+  try {
+    const r = await listMessages(conv.id);
+    msgs.value = r.messages;
+  } catch (e) {
+    console.error("load messages failed:", e);
+  }
+}
+
+async function openExistingInbox(item: ListItem) {
+  const conv = conversations.value.find((c) => (c.title || "新会话") === item.title);
+  if (conv) await openConv(conv);
+}
+
+/** 发送一条消息（真实后端 + SSE 流式）。 */
+async function sendInboxText(content: string) {
+  if (streaming.value) return;
+  let conv = conversations.value.find((c) => c.id === activeConvId.value);
+  if (!conv) {
+    const r = await createConversation({ kind: "inbox", title: content.slice(0, 14) });
+    conv = r.conversation;
+    conversations.value.unshift(conv);
+  }
+  activeConvId.value = conv.id;
+  inboxStarted.value = true;
+  sessionTitle.value = conv.title || "新会话";
+
+  // 本地立即显示 user 消息
+  msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
+  streaming.value = true;
+  streamingText.value = "";
+  const lastConv = conv;
+  try {
+    await sendMessageStreaming(lastConv.id, content, (ev) => {
+      if (ev.type === "delta") {
+        streamingText.value += ev.text;
+      } else if (ev.type === "message_end") {
+        if (streamingText.value) {
+          msgs.value.push({
+            id: `assist-${Date.now()}`,
+            conversationId: lastConv.id,
+            role: "assistant",
+            content: streamingText.value,
+            createdAt: Date.now(),
+          });
+        }
+        // 后端已落库；刷新一次以保证列表/历史一致。
+        void refreshConversations();
+      } else if (ev.type === "error") {
+        msgs.value.push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${ev.message}`, createdAt: Date.now() });
+      }
+    });
+  } catch (e) {
+    msgs.value.push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${String(e)}`, createdAt: Date.now() });
+  } finally {
+    streaming.value = false;
+    streamingText.value = "";
+  }
+}
+
+function startInbox(text?: string) {
+  const q = text || homeInput.value.trim() || "你好";
+  homeInput.value = "";
+  void sendInboxText(q);
 }
 
 function sendMessage() {
   const t = composerInput.value.trim();
   if (!t) return;
-  sessionMessages.value +=
-    `<div class="msg human"><div class="ma">你</div><div><div class="meta"><strong>你</strong> · 刚刚</div><div class="bub">${t}</div></div></div>`;
   composerInput.value = "";
+  if (mode.value === "inbox") void sendInboxText(t);
+  // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
 }
 
 function newItem() {
   if (mode.value === "inbox") {
     inboxStarted.value = false;
     sessionTitle.value = "";
-    sessionMessages.value = "";
+    activeConvId.value = null;
+    msgs.value = [];
+    streaming.value = false;
+    streamingText.value = "";
     homeInput.value = "";
   }
 }
@@ -82,6 +192,18 @@ function greeting(): string {
   if (h < 18) return "下午好，从哪件小事开始";
   return "晚上好，还有什么需要收尾的";
 }
+
+onMounted(() => {
+  void refreshConversations();
+});
+
+watch(
+  () => activeConvId.value,
+  () => {
+    // 会话变化或后端 run 结束后，刷新会话列表（标题/状态）。
+    void refreshConversations();
+  },
+);
 </script>
 
 <template>
@@ -230,7 +352,23 @@ function greeting(): string {
 
         <!-- 对话视图（消息时间线） -->
         <div v-else class="chat" ref="chatEl">
-          <div v-html="sessionMessages || current.messages"></div>
+          <!-- inbox：真实后端消息 + 流式增量 -->
+          <template v-if="mode === 'inbox'">
+            <div
+              v-for="m in currentMsgs"
+              :key="m.id"
+              class="msg"
+              :class="m.role === 'user' ? 'human' : 'flock'"
+            >
+              <div class="ma">{{ m.role === "user" ? "你" : "FL" }}</div>
+              <div>
+                <div class="meta"><strong>{{ m.role === "user" ? "你" : "Flock" }}</strong> · 默认助手</div>
+                <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
+              </div>
+            </div>
+          </template>
+          <!-- 其它视图：静态 mock -->
+          <div v-else v-html="current.messages"></div>
         </div>
       </div>
 
