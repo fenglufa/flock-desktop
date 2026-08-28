@@ -137,20 +137,46 @@ async function openCommandMenu(filter: string) {
 function pickCommand(cmd: FlockCommand) {
   composerInput.value = `/${cmd.name} `;
   commandOpen.value = false;
+  atOpen.value = false;
+}
+
+// @：光标/输入以 @ 开头 → 列出可引用的会话，选中插入 @标题
+const atOpen = ref(false);
+const atItems = ref<Conversation[]>([]);
+const atFiltered = ref<Conversation[]>([]);
+
+function openAtMenu(filter: string) {
+  atItems.value = conversations.value;
+  const kw = filter.slice(1).toLowerCase().trim();
+  atFiltered.value = atItems.value.filter(
+    (c) => !kw || (c.title || "").toLowerCase().includes(kw) || c.id.includes(kw),
+  );
+  atOpen.value = atFiltered.value.length > 0;
+}
+
+function pickAt(c: Conversation) {
+  composerInput.value = `@${c.title || "会话"}`;
+  atOpen.value = false;
+  commandOpen.value = false;
 }
 
 function onComposerInput() {
   const t = composerInput.value;
-  const slash = t.lastIndexOf("/");
-  if (slash === 0) {
-    void openCommandMenu(t); // 以 / 开头
+  if (t.startsWith("/")) {
+    atOpen.value = false;
+    void openCommandMenu(t);
+  } else if (t.startsWith("@")) {
+    commandOpen.value = false;
+    openAtMenu(t);
   } else {
+    atOpen.value = false;
     commandOpen.value = false;
   }
 }
 
 function closeCommandMenu() {
   commandOpen.value = false;
+  atOpen.value = false;
 }
 
 const current = computed(() => {
@@ -635,6 +661,18 @@ watch(
               >
                 <span class="cmd-name">/{{ c.name }}</span>
                 <span class="cmd-desc">{{ c.description }}</span>
+              </button>
+            </div>
+            <div v-else-if="atOpen" class="cmd-menu">
+              <button
+                v-for="c in atFiltered"
+                :key="c.id"
+                type="button"
+                class="cmd-item"
+                @mousedown.prevent="pickAt(c)"
+              >
+                <span class="cmd-name">@{{ c.title || "会话" }}</span>
+                <span class="cmd-desc">{{ c.id.slice(0, 8) }}</span>
               </button>
             </div>
             <textarea
