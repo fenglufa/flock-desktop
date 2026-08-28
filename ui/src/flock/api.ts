@@ -8,6 +8,7 @@ export interface Conversation {
   kind: "inbox" | "dm" | "channel";
   agentId?: string;
   dshSessionId?: string;
+  presetId?: string;
   title: string;
   status: "idle" | "running" | "error";
   createdAt: number;
@@ -53,6 +54,7 @@ export function createConversation(body?: {
   kind?: string;
   agentId?: string;
   title?: string;
+  presetId?: string;
 }): Promise<{ ok: boolean; conversation: Conversation }> {
   return json("/flock/v1/conversations", {
     method: "POST",
@@ -141,6 +143,16 @@ export function fetchConfig(): Promise<{ ok: boolean; config: FlockConfig }> {
 
 export function fetchCatalog(): Promise<{ ok: boolean; catalog: ModelCatalog }> {
   return json("/flock/v1/catalog/model");
+}
+
+export interface AgentPresetInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export function fetchPresets(): Promise<{ ok: boolean; presets: AgentPresetInfo[] }> {
+  return json("/flock/v1/catalog/presets");
 }
 
 export function fetchSessionModel(

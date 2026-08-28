@@ -11,6 +11,7 @@ import {
   fetchCatalog,
   fetchSessionModel,
   fetchSessionPermission,
+  fetchPresets,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -18,6 +19,7 @@ import {
   type ModelSelection,
   type FlockConfig,
   type ModelCatalog,
+  type AgentPresetInfo,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -40,6 +42,8 @@ const streamingText = ref("");
 const cfg = ref<FlockConfig | null>(null);
 const catalog = ref<ModelCatalog | null>(null);
 const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash" });
+const presetsList = ref<AgentPresetInfo[]>([]);
+const homePreset = ref("");
 const homePermission = ref("workspace-write");
 const presets: Record<string, string> = {
   "workspace-write": "Workspace Write",
@@ -191,7 +195,11 @@ async function sendInboxText(content: string) {
     let conv = conversations.value.find((c) => c.id === activeConvId.value);
     const isNew = !conv;
     if (!conv) {
-      const r = await createConversation({ kind: "inbox", title: content.slice(0, 14) });
+      const r = await createConversation({
+        kind: "inbox",
+        title: content.slice(0, 14),
+        presetId: homePreset.value || undefined,
+      });
       conv = r.conversation;
       conversations.value.unshift(conv);
     }
@@ -309,6 +317,19 @@ onMounted(() => {
     } catch (e) {
       console.error("load catalog failed:", e);
     }
+    try {
+      const p = await fetchPresets();
+      if (p.ok) {
+        presetsList.value = p.presets;
+        if (p.presets.length && !homePreset.value) {
+          // 默认模式：agent preset 列表里标记 default 的（prefer 'standard'）。
+          const def = p.presets.find((x) => x.id === "standard") ?? p.presets[0];
+          if (def) homePreset.value = def.id;
+        }
+      }
+    } catch (e) {
+      console.error("load presets failed:", e);
+    }
   })();
 });
 
@@ -411,6 +432,9 @@ watch(
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
               <div class="box-bar">
                 <span class="mini">＋</span>
+                <select v-model="homePreset" class="mini-select" title="模式">
+                  <option v-for="p in presetsList" :key="p.id" :value="p.id">{{ p.name }}</option>
+                </select>
                 <select v-model="homePermission" class="mini-select" title="权限">
                   <option v-for="p in cfg?.presets ?? ['workspace-write','read-only','danger-full-access']" :key="p" :value="p">{{ presets[p] ?? p }}</option>
                 </select>
