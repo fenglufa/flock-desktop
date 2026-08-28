@@ -109,6 +109,22 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // catalog/presets：可选模式（agent preset 列表）
+  if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'presets') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listPresets !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      const p = await rt.listPresets()
+      writeJson(res, 200, { ok: true, presets: p })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 1 && rest[0] === 'conversations') {
     if (method === 'GET') {
       writeJson(res, 200, { ok: true, conversations: store.listConversations() })
@@ -120,6 +136,7 @@ async function handleV1(ctx, store, req, res) {
         kind: body.kind,
         agentId: body.agentId,
         title: body.title,
+        presetId: body.presetId,
       })
       writeJson(res, 201, { ok: true, conversation: created })
       return

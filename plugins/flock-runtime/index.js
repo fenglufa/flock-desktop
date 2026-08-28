@@ -18,7 +18,7 @@ import { resolve } from 'node:path'
 export const name = 'flock-runtime'
 
 /** agents/sessions 是执行；flockStore 是 flock-app 提供的落库服务（单向依赖，无循环）。 */
-export const inject = ['agents', 'sessions', 'flockStore', 'permissionPresets']
+export const inject = ['agents', 'sessions', 'flockStore', 'permissionPresets', 'agentPresets']
 
 /**
  * 构造一条 user 消息（内联 dsh-llm 的 createUserMessage 最小实现）。
@@ -195,11 +195,25 @@ export function apply(ctx) {
     if (!sessionId) sessionId = conv.id
     const handle = await ctx.agents.create({
       sessionId,
-      meta: { cwd: conversationCwd() },
+      meta: {
+        cwd: conversationCwd(),
+        ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
+      },
       agentOptions: {
         provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
         model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
       },
+      // 若会话指定了 agent preset（模式），在 agent scoped ctx 挂载它。
+      ...(conv.presetId
+        ? {
+            setup: async (agentCtx) => {
+              const presets = ctx.get('agentPresets')
+              if (presets && typeof presets.mount === 'function') {
+                await presets.mount(agentCtx, conv.presetId)
+              }
+            },
+          }
+        : {}),
     })
     const entry = { agent: handle.agent, sessionId }
     afterSession(conv.id, entry)
@@ -271,6 +285,20 @@ export function apply(ctx) {
     return sel.selection.current
   }
 
+  /** 可选模式（agent preset 列表）：{ id, name, description }，供前端模式下拉。 */
+  async function listPresets() {
+    const presets = ctx.get('agentPresets')
+    if (!presets || typeof presets.list !== 'function') return []
+    try {
+      const all = await presets.list()
+      return all
+        .filter((p) => !p.broken)
+        .map((p) => ({ id: p.id, name: p.name ?? p.id, description: p.description ?? '' }))
+    } catch {
+      return []
+    }
+  }
+
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
   function defaultConfig() {
     return {
@@ -340,6 +368,7 @@ export function apply(ctx) {
     selectModel,
     modelCatalog,
     defaultConfig,
+    listPresets,
     sessionPermission,
     setPermission,
   })
