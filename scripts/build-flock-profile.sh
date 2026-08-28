@@ -77,7 +77,7 @@ dsh-compaction-tool-result-pruner dsh-repeat-tool-reminder
 dsh-session-persistence-jsonl dsh-session-query-sqlite
 dsh-session-title-first-prompt-llm dsh-session-telemetry-otel
 dsh-session-checkpoint-policy dsh-spill-local dsh-spill-policy
-dsh-token-meter dsh-skill-badge dsh-skill-filesystem dsh-jobs-local
+dsh-token-meter dsh-skill dsh-skill-badge dsh-skill-filesystem dsh-jobs-local
 dsh-attachment-local dsh-credentials-local dsh-settings-file
 dsh-subagent-spawn-in-process dsh-subagent-fork-in-process
 dsh-workflow-worker-thread

@@ -75,7 +75,7 @@ const convPermission = ref<string | null>(null);
 async function loadConvMeta(conversationId: string) {
   try {
     const m = await fetchSessionModel(conversationId);
-    if (m.ok) convModel.value = m.model;
+    if (m.ok) convModel.value = { ...m.model, reasoningEffort: m.model.reasoningEffort ?? "high" };
   } catch (e) {
     console.error("load session model failed:", e);
   }

@@ -14,7 +14,8 @@
 
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
-import { readdir } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 
 export const name = 'flock-runtime'
 
@@ -440,18 +441,37 @@ export function apply(ctx) {
     }
   }
 
-  /** 列出可用技能（skills），供前端 / 菜单的“技能”分组。来自 ctx.skills（含 project/.agents/skills 等目录）。 */
+  /** 列出可用技能（skills），供前端 / 菜单的“技能”分组。 */
   async function listSkills() {
-    const sk = ctx.get('skills')
-    if (!sk || typeof sk.list !== 'function') return []
-    try {
-      const list = (await sk.list({})) || []
-      return list
-        .map((s) => ({ name: String(s.name ?? ''), description: typeof s.description === 'string' ? s.description : '' }))
-        .filter((s) => s.name)
-    } catch {
-      return []
+    // 直接扫描各 skills 根目录（不经 ctx.skills，避免 provider 未挂载导致空列表）：
+    // agentsHome($DSH_AGENTS_HOME|~/.agents)、dshHome($DSH_HOME|~/.dsh) 的 skills，
+    // 以及项目目录 .agents/.dsh 的 skills。
+    const homes = [
+      process.env.DSH_AGENTS_HOME,
+      homedir() + '/.agents',
+      process.env.DSH_HOME,
+      homedir() + '/.dsh',
+    ].filter(Boolean)
+    const entries = new Map()
+    for (const home of homes) {
+      for (const sub of ['skills', '.agents/skills', '.dsh/skills']) {
+        const dir = home + '/' + sub
+        let names
+        try {
+          names = await readdir(dir, { withFileTypes: true })
+        } catch { continue }
+        for (const e of names) {
+          if (!e.isDirectory() && !e.isSymbolicLink()) continue
+          if (entries.has(e.name)) continue
+          try {
+            const md = await readFile(`${dir}/${e.name}/SKILL.md`, 'utf8')
+            const desc = /^description:\s*(.+)$/m.exec(md)?.[1]?.trim() ?? ''
+            entries.set(e.name, { id: e.name, name: e.name, description: desc })
+          } catch { /* 目录无 SKILL.md 跳过 */ }
+        }
+      }
     }
+    return [...entries.values()]
   }
 
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
