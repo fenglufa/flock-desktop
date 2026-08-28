@@ -12,6 +12,7 @@ import {
   fetchSessionModel,
   fetchSessionPermission,
   fetchPresets,
+  fetchWorkspaces,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -20,6 +21,7 @@ import {
   type FlockConfig,
   type ModelCatalog,
   type AgentPresetInfo,
+  type AgentWorkspaceInfo,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -44,6 +46,9 @@ const catalog = ref<ModelCatalog | null>(null);
 const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash" });
 const presetsList = ref<AgentPresetInfo[]>([]);
 const homePreset = ref("");
+const workspacesList = ref<AgentWorkspaceInfo[]>([]);
+const homeWorkspace = ref("");
+const homeWorkspaceInput = ref("");
 const homePermission = ref("workspace-write");
 const presets: Record<string, string> = {
   "workspace-write": "Workspace Write",
@@ -199,6 +204,7 @@ async function sendInboxText(content: string) {
         kind: "inbox",
         title: content.slice(0, 14),
         presetId: homePreset.value || undefined,
+        workspace: homeWorkspace.value || undefined,
       });
       conv = r.conversation;
       conversations.value.unshift(conv);
@@ -330,6 +336,17 @@ onMounted(() => {
     } catch (e) {
       console.error("load presets failed:", e);
     }
+    try {
+      const w = await fetchWorkspaces();
+      if (w.ok) {
+        workspacesList.value = w.workspaces;
+        if (w.workspaces.length && !homeWorkspace.value) {
+          homeWorkspace.value = w.workspaces[0].path;
+        }
+      }
+    } catch (e) {
+      console.error("load workspaces failed:", e);
+    }
   })();
 });
 
@@ -428,7 +445,14 @@ watch(
           <div class="home-inner">
             <div class="greet">{{ greeting() }}</div>
             <div class="box">
-              <div class="proj">📁 选择项目 ▾</div>
+              <div class="proj">
+                <select v-model="homeWorkspace" class="ws-select" title="选择项目/工作空间">
+                  <option value="">选择项目 ▾</option>
+                  <option v-for="w in workspacesList" :key="w.id" :value="w.path">{{ w.title }}</option>
+                </select>
+                <input v-model="homeWorkspaceInput" class="ws-input" placeholder="或输入目录路径"
+                  @change="homeWorkspace = homeWorkspaceInput.trim() || homeWorkspace" />
+              </div>
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
               <div class="box-bar">
                 <span class="mini">＋</span>
@@ -638,7 +662,9 @@ watch(
 .home-inner { width: min(720px, 100%); text-align: center; padding-bottom: 40px; }
 .greet { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 28px; }
 .box { text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
-.proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; }
+.proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; display: flex; gap: 6px; align-items: center; }
+.ws-select { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 12px; outline: 0; max-width: 180px; }
+.ws-input { flex: 1; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 12px; outline: 0; min-width: 0; }
 .home-ta { width: 100%; min-height: 72px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; padding: 8px 12px; }
 .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
 .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
