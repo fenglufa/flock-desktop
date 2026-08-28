@@ -33,6 +33,7 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       agent_id      TEXT,
       dsh_session_id TEXT,
       preset_id     TEXT,                            -- agent preset（模式）
+      workspace     TEXT,                            -- 会话工作目录（跨工具）
       title         TEXT,
       status        TEXT NOT NULL DEFAULT 'idle',    -- idle | running | error
       created_at    INTEGER NOT NULL,
@@ -46,9 +47,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       created_at      INTEGER NOT NULL
     );
   `)
-  // 幂等迁移：老库补 preset_id 列（已存在则忽略）。
+  // 幂等迁移：老库补 preset_id / workspace 列（已存在则忽略）。
   try {
     db.exec('ALTER TABLE conversations ADD COLUMN preset_id TEXT')
+  } catch { /* 列已存在 */ }
+  try {
+    db.exec('ALTER TABLE conversations ADD COLUMN workspace TEXT')
   } catch { /* 列已存在 */ }
 
   const now = () => Date.now()
@@ -63,12 +67,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
     },
 
     /** 新建会话；kind 默认 inbox，标题为空则用首条消息前 16 字。 */
-    createConversation({ kind = 'inbox', agentId, title, presetId } = {}) {
+    createConversation({ kind = 'inbox', agentId, title, presetId, workspace } = {}) {
       const id = randomUUID()
       const t = now()
       db.prepare(
-        'INSERT INTO conversations (id, kind, agent_id, preset_id, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)',
-      ).run(id, kind, agentId ?? null, presetId ?? null, title ?? null, 'idle', t, t)
+        'INSERT INTO conversations (id, kind, agent_id, preset_id, workspace, title, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      ).run(id, kind, agentId ?? null, presetId ?? null, workspace ?? null, title ?? null, 'idle', t, t)
       return this.getConversation(id)
     },
 
@@ -128,6 +132,7 @@ function normalizeConversation(row) {
     agentId: row.agent_id ?? undefined,
     dshSessionId: row.dsh_session_id ?? undefined,
     presetId: row.preset_id ?? undefined,
+    workspace: row.workspace ?? undefined,
     title: row.title ?? '',
     status: row.status,
     createdAt: row.created_at,

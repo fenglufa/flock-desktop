@@ -125,6 +125,22 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // catalog/workspaces：可选工作空间（“选择项目”）
+  if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'workspaces') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listWorkspaces !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      const w = rt.listWorkspaces()
+      writeJson(res, 200, { ok: true, workspaces: w })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 1 && rest[0] === 'conversations') {
     if (method === 'GET') {
       writeJson(res, 200, { ok: true, conversations: store.listConversations() })
@@ -137,6 +153,7 @@ async function handleV1(ctx, store, req, res) {
         agentId: body.agentId,
         title: body.title,
         presetId: body.presetId,
+        workspace: body.workspace,
       })
       writeJson(res, 201, { ok: true, conversation: created })
       return

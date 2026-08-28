@@ -18,7 +18,7 @@ import { resolve } from 'node:path'
 export const name = 'flock-runtime'
 
 /** agents/sessions 是执行；flockStore 是 flock-app 提供的落库服务（单向依赖，无循环）。 */
-export const inject = ['agents', 'sessions', 'flockStore', 'permissionPresets', 'agentPresets']
+export const inject = ['agents', 'sessions', 'flockStore', 'permissionPresets', 'agentPresets', 'workspaceRegistry']
 
 /**
  * 构造一条 user 消息（内联 dsh-llm 的 createUserMessage 最小实现）。
@@ -39,6 +39,12 @@ function conversationCwd() {
   if (process.env.FLOCK_CWD) return process.env.FLOCK_CWD
   const home = process.env.DSH_HOME || '.'
   return resolve(home, '..', 'workspace')
+}
+
+/** 路径 basename（用于工作空间显示名）。 */
+function basenamePath(p) {
+  if (!p) return ''
+  return String(p).split(/[\\/]/).filter(Boolean).pop() || p
 }
 
 /** 从 ContentBlock[] 拼接纯文本。 */
@@ -196,7 +202,7 @@ export function apply(ctx) {
     const handle = await ctx.agents.create({
       sessionId,
       meta: {
-        cwd: conversationCwd(),
+        cwd: conv.workspace || conversationCwd(),
         ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
       },
       agentOptions: {
@@ -289,6 +295,7 @@ export function apply(ctx) {
   async function listPresets() {
     const presets = ctx.get('agentPresets')
     if (!presets || typeof presets.list !== 'function') return []
+    if (!presets || typeof presets.list !== 'function') return []
     try {
       const all = await presets.list()
       return all
@@ -297,6 +304,27 @@ export function apply(ctx) {
     } catch {
       return []
     }
+  }
+
+  /** 可用工作空间（已注册）：{ id, title, path }，供前端“选择项目”。 */
+  function listWorkspaces() {
+    const w = ctx.get('workspaceRegistry')
+    if (!w || typeof w.list !== 'function') return []
+    try {
+      return w
+        .list()
+        .map((x) => ({ id: x.id, title: x.title ?? basenamePath(x.path), path: x.path }))
+    } catch {
+      return []
+    }
+  }
+
+  /** 新建工作空间（可选，用于“新建项目”）。 */
+  async function createWorkspace(path, title) {
+    const w = ctx.get('workspaceRegistry')
+    if (!w || typeof w.create !== 'function') throw new Error('workspace service unavailable')
+    const ws = await w.create(path, title)
+    return { id: ws.id, title: ws.title ?? basenamePath(ws.path), path: ws.path }
   }
 
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
@@ -369,6 +397,8 @@ export function apply(ctx) {
     modelCatalog,
     defaultConfig,
     listPresets,
+    listWorkspaces,
+    createWorkspace,
     sessionPermission,
     setPermission,
   })
