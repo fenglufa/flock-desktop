@@ -252,7 +252,7 @@ function renderRefs(plain: string): string {
 }
 function rebuildComposerHtml() {
   composerHtml.value = renderRefs(composerInput.value);
-  queueMicrotask(() => moveEditorCursorToEnd("composer"));
+  setTimeout(() => moveEditorCursorToEnd("composer"), 0);
 }
 function rebuildHomeHtml() {
   homeHtml.value = renderRefs(homeInput.value);
@@ -279,11 +279,12 @@ function onEditorInput(which: "composer" | "home", raw: string) {
     detectInput(raw);
   }
 }
-/** refChips 变化（选中/删除引用）时重渲染输入框内联 token。 */
+/** refChips 变化（选中/删除引用）时重渲染输入框内联 token。refChips 用 push 原地修改，
+ *   watch 需 deep:true 才触发（否则选中后输入框不显示内容）。 */
 watch(refChips, () => {
   rebuildComposerHtml();
   rebuildHomeHtml();
-});
+}, { deep: true });
 
 /** 当前正在检测 @/ 的输入源（空态首页 home 或底部 composer）。 */
 const inputSrc = ref<"home" | "composer">("composer");
