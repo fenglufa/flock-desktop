@@ -167,6 +167,17 @@ export function fetchWorkspaces(): Promise<{ ok: boolean; workspaces: AgentWorks
   return json("/flock/v1/catalog/workspaces");
 }
 
+export interface FlockCommand {
+  name: string;
+  description: string;
+}
+
+export function fetchCommands(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; commands: FlockCommand[] }> {
+  return json(`/flock/v1/session/${conversationId}/commands`);
+}
+
 export function fetchSessionModel(
   conversationId: string,
 ): Promise<{ ok: boolean; conversationId: string; model: ModelSelection }> {

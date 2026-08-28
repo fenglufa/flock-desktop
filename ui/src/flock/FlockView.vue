@@ -13,6 +13,7 @@ import {
   fetchSessionPermission,
   fetchPresets,
   fetchWorkspaces,
+  fetchCommands,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -22,6 +23,7 @@ import {
   type ModelCatalog,
   type AgentPresetInfo,
   type AgentWorkspaceInfo,
+  type FlockCommand,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -105,6 +107,50 @@ async function setConvPermission(preset: string) {
   } catch (e) {
     console.error("set permission failed:", e);
   }
+}
+
+// @：前端 / 命令触发菜单（基于 /flock/v1/session/:id/commands）
+const commandOpen = ref(false);
+const commandItems = ref<FlockCommand[]>([]);
+const commandFiltered = ref<FlockCommand[]>([]);
+
+async function openCommandMenu(filter: string) {
+  if (!activeConvId.value) return;
+  // 命令集小，首次拉取后缓存
+  let items = commandItems.value;
+  if (!items.length) {
+    try {
+      const r = await fetchCommands(activeConvId.value);
+      items = r.commands;
+      commandItems.value = items;
+    } catch (e) {
+      console.error("fetch commands failed:", e);
+      return;
+    }
+  }
+  // 过滤
+  const kw = filter.slice(1).toLowerCase().trim();
+  commandFiltered.value = items.filter((c) => !kw || c.name.toLowerCase().includes(kw));
+  commandOpen.value = commandFiltered.value.length > 0;
+}
+
+function pickCommand(cmd: FlockCommand) {
+  composerInput.value = `/${cmd.name} `;
+  commandOpen.value = false;
+}
+
+function onComposerInput() {
+  const t = composerInput.value;
+  const slash = t.lastIndexOf("/");
+  if (slash === 0) {
+    void openCommandMenu(t); // 以 / 开头
+  } else {
+    commandOpen.value = false;
+  }
+}
+
+function closeCommandMenu() {
+  commandOpen.value = false;
 }
 
 const current = computed(() => {
@@ -578,8 +624,30 @@ watch(
           <span class="tchip">{{ modelName }}</span>
         </div>
         <div class="row">
-          <textarea v-model="composerInput" class="cta" rows="2" :placeholder="current.placeholder" @keydown.enter.prevent="sendMessage"></textarea>
-          <button class="go" type="button" @click="sendMessage">发送</button>
+          <div class="composer-wrap">
+            <div v-if="commandOpen" class="cmd-menu">
+              <button
+                v-for="c in commandFiltered"
+                :key="c.name"
+                type="button"
+                class="cmd-item"
+                @mousedown.prevent="pickCommand(c)"
+              >
+                <span class="cmd-name">/{{ c.name }}</span>
+                <span class="cmd-desc">{{ c.description }}</span>
+              </button>
+            </div>
+            <textarea
+              v-model="composerInput"
+              class="cta"
+              rows="2"
+              :placeholder="current.placeholder"
+              @input="onComposerInput"
+              @blur="closeCommandMenu"
+              @keydown.enter.prevent="sendMessage"
+            ></textarea>
+            <button class="go" type="button" @click="sendMessage">发送</button>
+          </div>
         </div>
       </div>
     </main>
@@ -724,6 +792,12 @@ watch(
 .tools { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .tchip { font-size: 12px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); }
 .row { display: flex; gap: 10px; align-items: flex-end; }
+.composer-wrap { flex: 1; position: relative; display: flex; gap: 10px; align-items: flex-end; }
+.cmd-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; z-index: 20; }
+.cmd-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 7px 10px; cursor: pointer; color: var(--text); }
+.cmd-item:hover { background: var(--soft); }
+.cmd-name { color: var(--accent); font-weight: 600; font-size: 13px; }
+.cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 
