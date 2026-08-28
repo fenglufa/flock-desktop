@@ -16,6 +16,7 @@ import {
   fetchPresets,
   fetchWorkspaces,
   fetchCommands,
+  fetchDir,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -157,23 +158,52 @@ function pickCommand(cmd: FlockCommand) {
   atOpen.value = false;
 }
 
-// @：光标/输入以 @ 开头 → 列出可引用的会话，选中插入 @标题
+// @：光标/输入以 @ 开头 → 列出会话 + 当前工作目录下的文件/文件夹，选中插入
+type AtCandidate =
+  | { kind: "session"; label: string; sub: string }
+  | { kind: "file" | "folder"; label: string; sub: string };
 const atOpen = ref(false);
-const atItems = ref<Conversation[]>([]);
-const atFiltered = ref<Conversation[]>([]);
+const atItems = ref<AtCandidate[]>([]);
+const atFiltered = ref<AtCandidate[]>([]);
+
+/** 当前工作目录：会话的 workspace，否则空态所选 homeWorkspace。 */
+function currentWorkspaceDir(): string {
+  const conv = conversations.value.find((c) => c.id === activeConvId.value);
+  return conv?.workspace || homeWorkspace.value || "";
+}
 
 async function openAtMenu(filter: string) {
   await ensureConversationReady();
-  atItems.value = conversations.value;
+  const cands: AtCandidate[] = conversations.value.map((c) => ({
+    kind: "session",
+    label: c.title || "会话",
+    sub: c.id.slice(0, 8),
+  }));
+  // 若已有工作目录，并列其中文件/文件夹
+  const dir = currentWorkspaceDir();
+  if (dir) {
+    try {
+      const r = await fetchDir(dir);
+      if (r.ok && r.items.length) {
+        for (const f of r.items) {
+          cands.push({ kind: f.kind, label: f.name, sub: f.kind });
+        }
+      }
+    } catch {
+      /* 目录不可读时忽略文件候选 */
+    }
+  }
+  atItems.value = cands;
   const kw = filter.slice(1).toLowerCase().trim();
   atFiltered.value = atItems.value.filter(
-    (c) => !kw || (c.title || "").toLowerCase().includes(kw) || c.id.includes(kw),
+    (c) => !kw || c.label.toLowerCase().includes(kw) || c.sub.toLowerCase().includes(kw),
   );
   atOpen.value = atFiltered.value.length > 0;
 }
 
-function pickAt(c: Conversation) {
-  setActiveInput(`@${c.title || "会话"}`);
+function pickAt(c: AtCandidate) {
+  if (c.kind === "session") setActiveInput(`@${c.label}`);
+  else setActiveInput(`@${c.label}`);
   atOpen.value = false;
   commandOpen.value = false;
 }
@@ -644,13 +674,13 @@ watch(
                 <button
                   v-for="c in atFiltered"
                   v-show="atOpen"
-                  :key="'a' + c.id"
+                  :key="'a' + c.kind + c.label"
                   type="button"
                   class="cmd-item"
                   @mousedown.prevent="pickAt(c)"
                 >
-                  <span class="cmd-name">@{{ c.title || "会话" }}</span>
-                  <span class="cmd-desc">{{ c.id.slice(0, 8) }}</span>
+                  <span class="cmd-name">@{{ c.label }}</span>
+                  <span class="cmd-desc">{{ c.sub }}</span>
                 </button>
               </div>
               <div class="box-bar">
@@ -793,13 +823,13 @@ watch(
             <div v-else-if="atOpen" class="cmd-menu">
               <button
                 v-for="c in atFiltered"
-                :key="c.id"
+                :key="c.kind + c.label"
                 type="button"
                 class="cmd-item"
                 @mousedown.prevent="pickAt(c)"
               >
-                <span class="cmd-name">@{{ c.title || "会话" }}</span>
-                <span class="cmd-desc">{{ c.id.slice(0, 8) }}</span>
+                <span class="cmd-name">@{{ c.label }}</span>
+                <span class="cmd-desc">{{ c.sub }}</span>
               </button>
             </div>
             <textarea

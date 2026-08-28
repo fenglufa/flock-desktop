@@ -78,6 +78,23 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // fs/list：列出目录下的文件/子目录（供 @ 文件引用）
+  if (rest.length === 2 && rest[0] === 'fs' && rest[1] === 'list') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listDirectory !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    const dir = url.searchParams.get('dir') ?? ''
+    try {
+      const items = await rt.listDirectory(dir)
+      writeJson(res, 200, { ok: true, dir, items })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   // config：新建会话默认配置（模型/权限 + 可选）
   if (rest.length === 1 && rest[0] === 'config') {
     const rt = ctx.get('flockRuntime')

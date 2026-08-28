@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
+import { readdir } from 'node:fs/promises'
 
 export const name = 'flock-runtime'
 
@@ -338,6 +339,23 @@ export function apply(ctx) {
     }
   }
 
+  /** 列出目录下的文件/子目录（供 @ 文件引用）。仅允许绝对路径。 */
+  async function listDirectory(dir) {
+    if (typeof dir !== 'string' || !dir.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(dir)) {
+      return []
+    }
+    try {
+      const entries = await readdir(dir, { withFileTypes: true })
+      return entries.slice(0, 200).map((e) => ({
+        name: e.name,
+        kind: e.isDirectory() ? 'folder' : 'file',
+        path: `${dir}/${e.name}`,
+      }))
+    } catch {
+      return []
+    }
+  }
+
   /** 新建工作空间（可选，用于“新建项目”）。 */
   async function createWorkspace(path, title) {
     const w = ctx.get('workspaceRegistry')
@@ -459,6 +477,7 @@ export function apply(ctx) {
     listPresets,
     listWorkspaces,
     createWorkspace,
+    listDirectory,
     listCommands,
     sessionPermission,
     setPermission,

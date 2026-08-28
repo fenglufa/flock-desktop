@@ -177,6 +177,16 @@ export function fetchWorkspaces(): Promise<{ ok: boolean; workspaces: AgentWorks
   return json("/flock/v1/catalog/workspaces");
 }
 
+export interface FsEntry {
+  name: string;
+  kind: "file" | "folder";
+  path: string;
+}
+
+export function fetchDir(dir: string): Promise<{ ok: boolean; dir: string; items: FsEntry[] }> {
+  return json(`/flock/v1/fs/list?dir=${encodeURIComponent(dir)}`);
+}
+
 export interface FlockCommand {
   name: string;
   description: string;
