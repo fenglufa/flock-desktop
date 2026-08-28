@@ -778,77 +778,75 @@ watch(
         v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge"
         class="composer"
       >
-        <div class="tools">
-          <select
-            class="mini-select"
-            title="权限"
-            :value="convPermission ?? 'workspace-write'"
-            @change="setConvPermission(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="p in cfg?.presets ?? ['workspace-write','read-only','danger-full-access']" :key="p" :value="p">{{ presets[p] ?? p }}</option>
-          </select>
-          <select
-            class="mini-select"
-            title="推理级别"
-            :value="convModel?.reasoningEffort ?? ''"
-            @change="setConvModel({ provider: convModel?.provider ?? 'deepseek-official', model: convModel?.model ?? 'deepseek-v4-flash', reasoningEffort: ($event.target as HTMLSelectElement).value || undefined })"
-          >
-            <option value="">默认</option>
-            <option v-for="r in catalog?.reasoningEfforts ?? ['off','low','high','max']" :key="r" :value="r">{{ rLabel[r] ?? r }}</option>
-          </select>
-          <select
-            class="mini-select"
-            title="模型"
-            :value="convModel?.model ?? ''"
-            @change="setConvModel({ provider: 'deepseek-official', model: ($event.target as HTMLSelectElement).value, reasoningEffort: convModel?.reasoningEffort })"
-          >
-            <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
-          </select>
-          <span class="tchip">{{ modelName }}</span>
-        </div>
-        <div class="row">
-          <div class="composer-wrap">
-            <div v-if="commandOpen" class="cmd-menu">
-              <button
-                v-for="c in commandFiltered"
-                :key="c.name"
-                type="button"
-                class="cmd-item"
-                @mousedown.prevent="pickCommand(c)"
-              >
-                <span class="cmd-name">/{{ c.name }}</span>
-                <span class="cmd-desc">{{ c.description }}</span>
-              </button>
-            </div>
-            <div v-else-if="atOpen" class="cmd-menu">
-              <button
-                v-for="c in atFiltered"
-                :key="c.kind + c.label"
-                type="button"
-                class="cmd-item"
-                @mousedown.prevent="pickAt(c)"
-              >
-                <span class="cmd-name">@{{ c.label }}</span>
-                <span class="cmd-desc">{{ c.sub }}</span>
-              </button>
-            </div>
-            <textarea
-              v-model="composerInput"
-              class="cta"
-              rows="2"
-              :placeholder="current.placeholder"
-              @input="onComposerInput"
-              @blur="closeCommandMenu"
-              @keydown.enter.prevent="sendMessage"
-            ></textarea>
-            <button class="go" type="button" @click="sendMessage">发送</button>
-            <button class="plus" type="button" title="附加文件" @click="openFilePicker">＋</button>
-            <div v-if="attachments.length" class="attach-row">
-              <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
-                📎 {{ a.name }}
-                <button type="button" @click="removeAttachment(i)">×</button>
-              </span>
-            </div>
+        <div class="box">
+          <div v-if="commandOpen" class="cmd-menu">
+            <button
+              v-for="c in commandFiltered"
+              :key="c.name"
+              type="button"
+              class="cmd-item"
+              @mousedown.prevent="pickCommand(c)"
+            >
+              <span class="cmd-name">/{{ c.name }}</span>
+              <span class="cmd-desc">{{ c.description }}</span>
+            </button>
+          </div>
+          <div v-else-if="atOpen" class="cmd-menu">
+            <button
+              v-for="c in atFiltered"
+              :key="c.kind + c.label"
+              type="button"
+              class="cmd-item"
+              @mousedown.prevent="pickAt(c)"
+            >
+              <span class="cmd-name">@{{ c.label }}</span>
+              <span class="cmd-desc">{{ c.sub }}</span>
+            </button>
+          </div>
+          <textarea
+            v-model="composerInput"
+            class="cta"
+            rows="2"
+            :placeholder="current.placeholder"
+            @input="onComposerInput"
+            @blur="closeCommandMenu"
+            @keydown.enter.prevent="sendMessage"
+          ></textarea>
+          <div v-if="attachments.length" class="attach-row">
+            <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
+              📎 {{ a.name }}
+              <button type="button" @click="removeAttachment(i)">×</button>
+            </span>
+          </div>
+          <div class="box-bar">
+            <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
+            <select
+              class="mini-select"
+              title="权限"
+              :value="convPermission ?? 'workspace-write'"
+              @change="setConvPermission(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="p in cfg?.presets ?? ['workspace-write','read-only','danger-full-access']" :key="p" :value="p">{{ presets[p] ?? p }}</option>
+            </select>
+            <select
+              class="mini-select"
+              title="推理级别"
+              :value="convModel?.reasoningEffort ?? ''"
+              @change="setConvModel({ provider: convModel?.provider ?? 'deepseek-official', model: convModel?.model ?? 'deepseek-v4-flash', reasoningEffort: ($event.target as HTMLSelectElement).value || undefined })"
+            >
+              <option value="">默认</option>
+              <option v-for="r in catalog?.reasoningEfforts ?? ['off','low','high','max']" :key="r" :value="r">{{ rLabel[r] ?? r }}</option>
+            </select>
+            <select
+              class="mini-select"
+              title="模型"
+              :value="convModel?.model ?? ''"
+              @change="setConvModel({ provider: 'deepseek-official', model: ($event.target as HTMLSelectElement).value, reasoningEffort: convModel?.reasoningEffort })"
+            >
+              <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
+            </select>
+            <span class="tchip">{{ modelName }}</span>
+            <button class="send-round on" type="button" @click="sendMessage">↑</button>
           </div>
         </div>
       </div>
@@ -1021,6 +1019,8 @@ watch(
 .cmd-name { color: var(--accent); font-weight: 600; font-size: 13px; }
 .cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
+/* composer 的输入框用 .box 包裹后，内部 textarea 与空态 home-ta 一致：无边框透明 */
+.composer .box .cta { border: 0; background: transparent; }
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
