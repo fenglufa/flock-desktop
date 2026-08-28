@@ -158,6 +158,26 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // approvals：权限审批未决列表 + 决策回传
+  if (rest.length === 1 && rest[0] === 'approvals') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listPendingApprovals !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    writeJson(res, 200, { ok: true, approvals: rt.listPendingApprovals() })
+    return
+  }
+  if (rest.length === 2 && rest[0] === 'approvals') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.resolveApproval !== 'function') { writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } }); return }
+    if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const r = rt.resolveApproval(rest[1], body.decision)
+    r.ok ? writeJson(res, 200, { ok: true, approvalId: rest[1] }) : writeJson(res, 404, { ok: false, error: { code: r.reason ?? 'not-found' } })
+    return
+  }
+
   // catalog/skills：列出可用技能（供 / 菜单“技能”分组）
   if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'skills') {
     const rt = ctx.get('flockRuntime')

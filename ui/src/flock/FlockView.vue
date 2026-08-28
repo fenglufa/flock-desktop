@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
@@ -19,6 +19,9 @@ import {
   fetchSkills,
   type SkillInfo,
   fetchDir,
+  fetchPendingApprovals,
+  decideApproval,
+  type PendingApproval,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -48,7 +51,9 @@ const streaming = ref(false);
 const streamingText = ref("");
 // —— Agent 过程步骤条：等待期间展示「在干活」（bash · read · think · 注入上下文…）——
 const procSteps = ref<{ key: string; label: string; state: "run" | "done" }[]>([]);
-function applyProc(p: { type: string; name?: string; callId?: string; step?: number; turn?: number; hasContent?: boolean; bytes?: number }) {
+/** Agent 待办清单（todo/write 整表快照）。 */
+const todoList = ref<{ content: string; status: string }[]>([]);
+function applyProc(p: { type: string; name?: string; callId?: string; step?: number; turn?: number; hasContent?: boolean; bytes?: number; todos?: { content: string; status: string }[] }) {
   if (p.type === "tool/call") {
     const raw = p.name || "tool";
     const label = raw.replace(/^dsh-tool-/, "").replace(/^dsh-/, "");
@@ -58,8 +63,41 @@ function applyProc(p: { type: string; name?: string; callId?: string; step?: num
     if (c) c.state = "done";
   } else if (p.type === "request/context") {
     procSteps.value.push({ key: `ctx${Date.now()}`, label: "注入上下文", state: "done" });
+  } else if (p.type === "todo/write" && Array.isArray(p.todos)) {
+    todoList.value = p.todos.slice(0, 40);
   }
 }
+
+// —— 权限审批：轮询后端未决审批并弹卡，用户决策回传 ——
+const pendingApprovals = ref<PendingApproval[]>([]);
+let approvalPollTimer: ReturnType<typeof setInterval> | null = null;
+async function pollApprovals() {
+  try {
+    const r = await fetchPendingApprovals();
+    if (r.ok) pendingApprovals.value = r.approvals;
+  } catch {
+    /* 忽略轮询临时失败 */
+  }
+}
+function startApprovalPolling() {
+  stopApprovalPolling();
+  void pollApprovals();
+  approvalPollTimer = setInterval(() => void pollApprovals(), 1500);
+}
+function stopApprovalPolling() {
+  if (approvalPollTimer) {
+    clearInterval(approvalPollTimer);
+    approvalPollTimer = null;
+  }
+}
+async function handleApprovalDecision(d: PendingApproval, decision: "allow-once" | "reject") {
+  try {
+    await decideApproval(d.id, decision);
+  } finally {
+    pendingApprovals.value = pendingApprovals.value.filter((x) => x.id !== d.id);
+  }
+}
+
 
 // B2：模型 / 推理 / 权限（空态所选 = 将创建会话的配置）
 const cfg = ref<FlockConfig | null>(null);
@@ -541,6 +579,7 @@ async function sendInboxText(content: string) {
     streaming.value = true;
     streamingText.value = "";
     procSteps.value = [];
+    todoList.value = [];
     const lastConv = conv;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
       if (ev.type === "proc") {
@@ -626,6 +665,8 @@ function greeting(): string {
 }
 
 onMounted(() => {
+  startApprovalPolling();
+  onUnmounted(() => stopApprovalPolling());
   void refreshConversations();
   void (async () => {
     try {
@@ -904,6 +945,14 @@ watch(
               {{ s.label }}
             </span>
           </div>
+          <!-- Agent 待办清单 -->
+          <div v-if="todoList.length" class="todo-card">
+            <div class="todo-title">待办</div>
+            <label v-for="(t, i) in todoList" :key="i" class="todo-item" :class="t.status">
+              <input type="checkbox" :checked="t.status === 'completed'" disabled />
+              <span>{{ t.content }}</span>
+            </label>
+          </div>
           <!-- inbox：真实后端消息 + 流式增量 -->
           <template v-if="mode === 'inbox'">
             <div
@@ -1034,6 +1083,23 @@ watch(
 
   <!-- 全局文件选择器（空态与 composer 共用） -->
   <input ref="fileInput" type="file" class="file-input" multiple @change="onPickFile" />
+
+  <!-- 权限审批浮层：Agent 请求执行某操作，需用户允许/拒绝 -->
+  <div v-if="pendingApprovals.length" class="approval-mask">
+    <div class="approval-card">
+      <div class="approval-title">⚠ 需要你的许可</div>
+      <div v-for="a in pendingApprovals" :key="a.id" class="approval-row">
+        <div class="approval-desc">
+          <strong>{{ a.toolName }}</strong>
+          <span v-if="a.reason" class="approval-reason">{{ a.reason }}</span>
+        </div>
+        <div class="approval-actions">
+          <button type="button" class="btn" @click="handleApprovalDecision(a, 'reject')">拒绝</button>
+          <button type="button" class="btn pri" @click="handleApprovalDecision(a, 'allow-once')">允许一次</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div class="bar">
     <span class="ok">● DSH Runtime {{ runtime.phase === 'ready' ? '已连接' : '连接中' }}</span>
@@ -1173,6 +1239,19 @@ watch(
 .proc-chip.done { color: var(--green); }
 .proc-spin { width: 10px; height: 10px; border: 2px solid rgba(108,140,255,.4); border-top-color: #6c8cff; border-radius: 50%; animation: procSpin .8s linear infinite; }
 @keyframes procSpin { to { transform: rotate(360deg); } }
+.todo-card { margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); font-size: 13px; }
+.todo-title { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+.todo-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; color: var(--text); }
+.todo-item.completed { color: var(--muted); text-decoration: line-through; }
+.todo-item input[type="checkbox"] { accent-color: var(--accent); }
+.approval-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 100; }
+.approval-card { width: 420px; max-width: 90vw; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.approval-title { font-size: 14px; font-weight: 700; margin-bottom: 12px; color: var(--text); }
+.approval-row { border-top: 1px solid var(--border); padding: 10px 0; }
+.approval-desc { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.approval-desc strong { color: var(--accent); font-size: 14px; }
+.approval-reason { color: var(--muted); font-size: 12px; }
+.approval-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .msg { display: flex; gap: 12px; margin-bottom: 16px; max-width: 78%; }
 .msg.human { margin-left: auto; flex-direction: row-reverse; }
 .msg .ma { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }

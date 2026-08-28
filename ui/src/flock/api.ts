@@ -29,7 +29,8 @@ export type ProcEvent =
   | { type: "tool/call"; step?: number; name?: string; callId?: string; status: "running" }
   | { type: "tool/result"; callId?: string; step?: number; status: "done"; ok?: boolean }
   | { type: "step/start"; step?: number; turn?: number }
-  | { type: "request/context"; step?: number; hasContent?: boolean; bytes?: number };
+  | { type: "request/context"; step?: number; hasContent?: boolean; bytes?: number }
+  | { type: "todo/write"; todos?: { content: string; status: string }[] };
 
 /** SSE 事件帧（后端 /flock/v1 SSE 契约）。 */
 export type StreamEvent =
@@ -223,6 +224,28 @@ export interface SkillInfo {
 
 export function fetchSkills(): Promise<{ ok: boolean; skills: SkillInfo[] }> {
   return json("/flock/v1/catalog/skills");
+}
+
+export interface PendingApproval {
+  id: string;
+  toolName: string;
+  reason?: string;
+  callId?: string | null;
+  agentId?: string | null;
+}
+
+export function fetchPendingApprovals(): Promise<{ ok: boolean; approvals: PendingApproval[] }> {
+  return json("/flock/v1/approvals");
+}
+
+export function decideApproval(
+  approvalId: string,
+  decision: "allow-once" | "reject",
+): Promise<{ ok: boolean; approvalId: string }> {
+  return json(`/flock/v1/approvals/${approvalId}`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
 }
 
 export function fetchSessionModel(

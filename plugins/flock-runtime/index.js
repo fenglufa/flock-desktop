@@ -222,6 +222,11 @@ export function apply(ctx) {
         run?.meta?.({ type: 'request/context', step: d.step, hasContent: !!(d.content && d.content.length), bytes: typeof d.content?.length === 'number' ? d.content.length : 0 })
         return
       }
+      if (event.type === 'todo/write') {
+        // 待办清单整表快照 → 前端 todo 卡片
+        run?.meta?.({ type: 'todo/write', todos: (event.data?.todos) || [] })
+        return
+      }
       if (event.type === 'assistant/error') {
         endError(conversationId, event.data?.error ?? new Error('assistant error'))
         return
@@ -239,6 +244,52 @@ export function apply(ctx) {
     }
   }
   ctx.on('session/event', handleSessionEvent)
+
+  // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝” ——
+  const pendingApprovals = new Map()
+  function installApprovalAnswerer() {
+    if (pendingApprovals._installed) return
+    pendingApprovals._installed = true
+    ctx.on('approval/request', async (req, next) => {
+      // 作为 UI answerer 接管（本 profile 无官方 web，无其它交互 answerer）。
+      // 若审批服务已决定/其它 handler 短路，交给链。
+      const id = randomUUID()
+      const outcome = await new Promise((resolve) => {
+        const finish = (o) => { pendingApprovals.delete(id); resolve(o) }
+        const timer = setTimeout(() => finish('rejected'), 120000)
+        pendingApprovals.set(id, {
+          finish,
+          timer,
+          toolName: req.toolName ?? 'tool',
+          reason: req.reason ?? '',
+          callId: req.callId ?? null,
+          agentId: (req.agent && req.agent.id) || null,
+        })
+        req.signal?.addEventListener('abort', () => { clearTimeout(timer); finish('cancelled') })
+      })
+      return outcome
+    })
+  }
+  installApprovalAnswerer()
+
+  /** 未决审批列表（供前端轮询弹审批卡）。 */
+  function listPendingApprovals() {
+    return [...pendingApprovals.entries()].map(([id, p]) => ({
+      id, toolName: p.toolName, reason: p.reason, callId: p.callId, agentId: p.agentId,
+    }))
+  }
+  /** 前端回传审批决定：allow-once | reject。 */
+  function resolveApproval(id, decision) {
+    const p = pendingApprovals.get(id)
+    if (!p) return { ok: false, reason: 'not-found' }
+    const outcome = decision === 'allow-once' ? 'allowed-once'
+      : decision === 'reject' ? 'rejected'
+      : null
+    if (!outcome) return { ok: false, reason: 'invalid-decision' }
+    clearTimeout(p.timer)
+    p.finish(outcome)
+    return { ok: true }
+  }
 
   /**
    * 为该 conversation 建立可变模型选择并安装到 agent（自管，需 api-gateway 已剔除）。
@@ -583,6 +634,8 @@ export function apply(ctx) {
     listDirectory,
     listCommands,
     listSkills,
+    listPendingApprovals,
+    resolveApproval,
     sessionPermission,
     setPermission,
   })
