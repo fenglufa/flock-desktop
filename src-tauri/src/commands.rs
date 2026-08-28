@@ -2,6 +2,8 @@
 
 use tauri::{AppHandle, State};
 
+use tauri_plugin_dialog::{DialogExt, FilePath};
+
 use crate::credentials;
 use crate::paths::AppPaths;
 use crate::state::AppState;
@@ -62,6 +64,25 @@ pub fn start_dsh(state: State<'_, AppState>) -> Result<(), String> {
 pub fn open_log_dir(_app: AppHandle, paths: State<'_, AppPaths>) -> Result<(), String> {
     let dir = paths.logs_dir.clone();
     open_in_directory(&dir)
+}
+
+/// Pick a folder with the system directory picker ("选择项目").
+/// Result is delivered through a `Channel<string>` with either a path string
+/// or "null" (cancelled).
+#[tauri::command]
+pub fn pick_directory(app: AppHandle, channel: tauri::ipc::Channel<String>) -> Result<(), String> {
+    app.dialog()
+        .file()
+        .set_title("选择项目 / 工作空间")
+        .pick_folder(move |path| {
+            let payload: Option<String> = match path {
+                Some(FilePath::Path(p)) => Some(p.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            let msg = serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
+            let _ = channel.send(msg);
+        });
+    Ok(())
 }
 
 /// Fully quit: stop the runtime then exit the app.

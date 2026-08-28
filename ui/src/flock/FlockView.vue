@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from "vue";
+import { invoke, Channel } from "@tauri-apps/api/core";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
 import {
@@ -214,6 +215,32 @@ function onPickFile(e: Event) {
 
 function removeAttachment(i: number) {
   attachments.value.splice(i, 1);
+}
+
+// 选择项目：弹系统文件夹选择器（Rust command + tauri dialog），把选中路径设为工作空间。
+async function pickProjectDir() {
+  const ch = new Channel<string>();
+  const picked = new Promise<string | null>((resolve) => {
+    ch.onmessage = (msg) => {
+      try {
+        resolve(msg && msg !== "null" ? (JSON.parse(msg) as string) : null);
+      } catch {
+        resolve(null);
+      }
+    };
+  });
+  try {
+    await invoke("pick_directory", { channel: ch });
+    const dir = await picked;
+    if (dir) {
+      homeWorkspace.value = dir;
+      if (!workspacesList.value.some((w) => w.path === dir)) {
+        workspacesList.value.unshift({ id: `local-${Date.now()}`, title: dir.split(/[\\/]/).pop() || dir, path: dir });
+      }
+    }
+  } catch (e) {
+    console.error("pick_directory failed:", e);
+  }
 }
 
 const current = computed(() => {
@@ -559,7 +586,9 @@ watch(
           <div class="home-inner">
             <div class="greet">{{ greeting() }}</div>
             <div class="box">
-              <div class="proj">📁 选择项目 ▾</div>
+              <button class="proj-btn" type="button" @click="pickProjectDir">
+                📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择项目 ▾" }}
+              </button>
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
               <div class="box-bar">
                 <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
@@ -814,6 +843,8 @@ watch(
 .greet { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 28px; }
 .box { text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
 .proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; }
+.proj-btn { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 0; cursor: pointer; }
+.proj-btn:hover { color: var(--text); }
 .home-ta { width: 100%; min-height: 72px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; padding: 8px 12px; }
 .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
 .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }

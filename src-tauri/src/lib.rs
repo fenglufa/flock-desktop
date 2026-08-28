@@ -163,7 +163,8 @@ pub fn run() {
             commands::set_api_key,
             commands::start_dsh,
             commands::open_log_dir,
-            commands::quit_app
+            commands::quit_app,
+            commands::pick_directory
         ])
         .setup(|app| {
             build_menu(app)?;
