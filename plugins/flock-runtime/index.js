@@ -271,6 +271,15 @@ export function apply(ctx) {
     return sel.selection.current
   }
 
+  /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
+  function defaultConfig() {
+    return {
+      model: defaultSelection(),
+      permission: 'workspace-write',
+      presets: ['workspace-write', 'read-only', 'danger-full-access'],
+    }
+  }
+
   /** 模型候选目录：provider + 可选模型 + 推理级别（供前端下拉）。DeepSeek 推理级别为 off/low/high/max。 */
   async function modelCatalog() {
     let providers = []
@@ -330,6 +339,7 @@ export function apply(ctx) {
     sessionModel,
     selectModel,
     modelCatalog,
+    defaultConfig,
     sessionPermission,
     setPermission,
   })
