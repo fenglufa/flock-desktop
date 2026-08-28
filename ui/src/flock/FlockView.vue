@@ -7,8 +7,15 @@ import {
   createConversation,
   listMessages,
   sendMessageStreaming,
+  fetchConfig,
+  fetchCatalog,
+  selectSessionModel,
+  setSessionPermission,
   type Conversation,
   type FlockMessage,
+  type ModelSelection,
+  type FlockConfig,
+  type ModelCatalog,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -26,6 +33,23 @@ const activeConvId = ref<string | null>(null);
 const msgs = ref<FlockMessage[]>([]);
 const streaming = ref(false);
 const streamingText = ref("");
+
+// B2：模型 / 推理 / 权限（空态所选 = 将创建会话的配置）
+const cfg = ref<FlockConfig | null>(null);
+const catalog = ref<ModelCatalog | null>(null);
+const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash" });
+const homePermission = ref("workspace-write");
+const presets: Record<string, string> = {
+  "workspace-write": "Workspace Write",
+  "read-only": "Read Only",
+  "danger-full-access": "Full Access",
+};
+const rLabel: Record<string, string> = {
+  off: "Off",
+  low: "Low",
+  high: "High",
+  max: "Max",
+};
 
 const current = computed(() => {
   const v = views[mode.value];
@@ -117,6 +141,7 @@ async function sendInboxText(content: string) {
   if (streaming.value) return;
   try {
     let conv = conversations.value.find((c) => c.id === activeConvId.value);
+    const isNew = !conv;
     if (!conv) {
       const r = await createConversation({ kind: "inbox", title: content.slice(0, 14) });
       conv = r.conversation;
@@ -125,6 +150,20 @@ async function sendInboxText(content: string) {
     activeConvId.value = conv.id;
     inboxStarted.value = true;
     sessionTitle.value = conv.title || "新会话";
+
+    // 新建会话时，把空态页选的模型/推理/权限应用到该会话。
+    if (isNew) {
+      try {
+        await selectSessionModel(conv.id, {
+          provider: homeModel.value.provider,
+          model: homeModel.value.model,
+          reasoningEffort: homeModel.value.reasoningEffort,
+        });
+        await setSessionPermission(conv.id, homePermission.value);
+      } catch (e) {
+        console.error("apply home model/permission failed:", e);
+      }
+    }
 
     // 本地立即显示 user 消息
     msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
@@ -203,6 +242,24 @@ function greeting(): string {
 
 onMounted(() => {
   void refreshConversations();
+  void (async () => {
+    try {
+      const c = await fetchConfig();
+      if (c.ok && c.config) {
+        cfg.value = c.config;
+        homePermission.value = c.config.permission;
+        if (c.config.model) homeModel.value = { ...c.config.model };
+      }
+    } catch (e) {
+      console.error("load config failed:", e);
+    }
+    try {
+      const cat = await fetchCatalog();
+      if (cat.ok) catalog.value = cat.catalog;
+    } catch (e) {
+      console.error("load catalog failed:", e);
+    }
+  })();
 });
 
 watch(
@@ -304,8 +361,17 @@ watch(
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
               <div class="box-bar">
                 <span class="mini">＋</span>
-                <span class="mini">◎ 计划模式 ▾</span>
-                <span class="mini" style="margin-left:auto">管理模型 ▾</span>
+                <select v-model="homePermission" class="mini-select" title="权限">
+                  <option v-for="p in cfg?.presets ?? ['workspace-write','read-only','danger-full-access']" :key="p" :value="p">{{ presets[p] ?? p }}</option>
+                </select>
+                <select v-model="homeModel.reasoningEffort" class="mini-select" title="推理级别">
+                  <option value="">默认</option>
+                  <option v-for="r in catalog?.reasoningEfforts ?? ['off','low','high','max']" :key="r" :value="r">{{ rLabel[r] ?? r }}</option>
+                </select>
+                <select v-model="homeModel.model" class="mini-select" title="模型">
+                  <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
+                  <option v-if="!(catalog?.models?.length)" value="deepseek-v4-flash">DeepSeek-V4-Flash</option>
+                </select>
                 <button class="send-round on" type="button" @click="startInbox()">↑</button>
               </div>
             </div>
@@ -477,6 +543,7 @@ watch(
 .home-ta { width: 100%; min-height: 72px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; padding: 8px 12px; }
 .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
 .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.mini-select { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 99px; padding: 4px 8px; font-size: 12px; outline: 0; max-width: 150px; }
 .send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; }
 .send-round.on { background: var(--accent); }
 .sugs { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }

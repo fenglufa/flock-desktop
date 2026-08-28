@@ -114,3 +114,64 @@ export async function sendMessageStreaming(
     reader.releaseLock();
   }
 }
+
+// ── 模型 / 权限 / 配置（B2）───────────────────────────────────────────────
+
+export interface ModelSelection {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
+export interface FlockConfig {
+  model: ModelSelection;
+  permission: string;
+  presets: string[];
+}
+
+export interface ModelCatalog {
+  providers: string[];
+  models: { provider: string; id: string; name: string }[];
+  reasoningEfforts: string[];
+}
+
+export function fetchConfig(): Promise<{ ok: boolean; config: FlockConfig }> {
+  return json("/flock/v1/config");
+}
+
+export function fetchCatalog(): Promise<{ ok: boolean; catalog: ModelCatalog }> {
+  return json("/flock/v1/catalog/model");
+}
+
+export function fetchSessionModel(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; model: ModelSelection }> {
+  return json(`/flock/v1/session/${conversationId}/model`);
+}
+
+export function selectSessionModel(
+  conversationId: string,
+  selection: ModelSelection,
+): Promise<{ ok: boolean; conversationId: string; model: ModelSelection }> {
+  return json(`/flock/v1/session/${conversationId}/model`, {
+    method: "POST",
+    body: JSON.stringify(selection),
+  });
+}
+
+export function fetchSessionPermission(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; permission: string | null }> {
+  return json(`/flock/v1/session/${conversationId}/permission`);
+}
+
+export function setSessionPermission(
+  conversationId: string,
+  preset: string,
+): Promise<{ ok: boolean; conversationId: string; permission: string }> {
+  return json(`/flock/v1/session/${conversationId}/permission`, {
+    method: "POST",
+    body: JSON.stringify({ preset }),
+  });
+}
+
