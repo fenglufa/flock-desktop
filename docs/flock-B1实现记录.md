@@ -167,6 +167,19 @@ Flock UI → fetch /flock/v1/conversations/:id/messages (Accept: text/event-stre
 ### 6.7 开发期 node/pnpm 不在 PATH
 本机 node/pnpm 在 `~/.nvm`，但当前 shell 不一定加载。可用打包的 node：`resources/runtime/node resources/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js ...`。Rust 工具链在 `~/.cargo/bin`（`export PATH="$HOME/.cargo/bin:$PATH"`）。
 
+### 6.8 禁用 api-gateway（架构决策，B2 引入）
+**它是什么 / 哪来的**：`api-gateway` 行（包 `@deepseek-ai/dsh-host-apiproxy`）是**官方 `dsh-web-app`（web profile）自带的**，见 `flock-b10-web-profile-dump.md`。它是官方 Web 前端的 RPC 网关（`/api` HTTP-RPC bridge），承载 `session.selectModel`/`session.models`/发消息/命令等 RPC，并为每个 agent 安装 per-agent 的 model selection（`installModelSelection(agent.ctx, selection)`，同时持有/管理该会话的模型选择）。**官方浏览器前端（client-connection / `ui-*`）就是靠打 `/api` 跟后端通信的。**
+
+**为什么要禁**：我们自研 Flock UI 只打 `/flock/v1`（经 flock-app → flock-runtime），不走官方 `/api`，所以这个网关对我们没用。而它会给每个 agent 装一份 model selection；我们要实现"模型/推理选择"，flock-runtime 也要给 agent 自管 model selection（`selectionByConv` + 内联 `installSelection`）。若 api-gateway 还在，两者会**同时监听 `system-prompt/assemble` 与 `agent/request` waterfall，都改 provider/model，相互覆盖/冲突**，模型选择行为不可预期。禁掉它 = 关掉用不到的 `/api` 网关 + 消除双份 model-selection 安装，让 flock-runtime 唯一管理。
+
+**在哪禁用**：`scripts/build-flock-profile.sh` 在建 profile 后向 profile 的 `cordis.patch.yml` append 一行 `- id: api-gateway` / `disabled: true`（我在 build-flock-profile.sh 里加的）。
+
+**禁用影响**：
+- ✅ 无功能损失：自研 UI 不依赖 `/api`；前端打 `/flock/v1`、命令走 `ctx.commands.execute`、模型选择由 flock-runtime 自管——B2 冒烟 21/21 全绿（含 `/permission` 命令执行、`selectModel` 生效）已验证。
+- ❗ 唯一副作用：**官方 dsh Web 前端（"打开官方 DSH Web"调试入口）会失去 `/api` 通道而不可用**（官方 SPA 页面发不出会话请求）。这是预期的、可接受——我们以 Flock 自研 UI 为默认界面，官方 Web 仅作调试。
+
+**排查提示**：若未来要恢复官方 dsh Web 调试页，需启用 api-gateway 并接受它与 flock-runtime 的 model selection 冲突（需协调，通常二选一管理）。
+
 ## 7. 验证方法（可复现）
 
 ### 7.1 端到端真机对话（真 DEEPSEEK_API_KEY）
