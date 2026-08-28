@@ -1,7 +1,7 @@
 // Flock UI 到 Flock Server（/flock/v1）的客户端。
 // 基址 = DSH 端口（runtime.dshBaseUrl）；SSE 用 fetch + ReadableStream 解析（POST 不能走 EventSource）。
 
-import { useRuntimeStatus } from "../runtime";
+import { useRuntimeStatus, fetchStatus } from "../runtime";
 
 export interface Conversation {
   id: string;
@@ -32,14 +32,23 @@ export type StreamEvent =
   | { type: "run_status"; conversationId: string; status: "idle" | "running" | "error" }
   | { type: "error"; message: string; conversationId?: string };
 
-function baseUrl(): string {
+/**
+ * 每次调用前刷新 runtime_status 拿最新 DSH 端口，避免 dsh 重启换端口后前端
+ * 仍用旧的 dshBaseUrl（否则会连 3080/旧端口失败）。仅 settle 时读取。
+ */
+async function baseUrl(): Promise<string> {
+  try {
+    await fetchStatus();
+  } catch {
+    /* 刷新失败沿用已有值 */
+  }
   const status = useRuntimeStatus();
   const base = status.dshBaseUrl;
   return (base && base.replace(/\/$/, "")) || "http://127.0.0.1:3080";
 }
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${baseUrl()}${url}`, {
+  const res = await fetch(`${await baseUrl()}${url}`, {
     headers: { "content-type": "application/json" },
     ...init,
   });
@@ -86,7 +95,7 @@ export async function sendMessageStreaming(
   content: string,
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
-  const res = await fetch(`${baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
+  const res = await fetch(`${await baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
