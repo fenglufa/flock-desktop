@@ -279,16 +279,26 @@ function placeCaretAfterToken(el: HTMLElement) {
   sel?.addRange(range);
   el.focus?.();
 }
+/** 用户编辑后同步 refChips：当前文本里已不存在的引用（被删除/修改）移出，避免过期引用残留导致后续误标蓝。 */
+function syncRefChips(which: "composer" | "home", raw: string) {
+  const before = refChips.value;
+  const next = refChips.value.filter((r) => raw.includes(r.label));
+  if (next.length !== before.length) {
+    refChips.value = next;
+    if (which === "composer") rebuildComposerHtml();
+    else rebuildHomeHtml();
+  }
+}
 function onEditorInput(which: "composer" | "home", raw: string) {
   if (which === "composer") {
     composerInput.value = raw;
     inputSrc.value = "composer";
-    detectInput(raw);
   } else {
     homeInput.value = raw;
     inputSrc.value = "home";
-    detectInput(raw);
   }
+  syncRefChips(which, raw);
+  detectInput(raw);
 }
 /** refChips 变化（选中/删除引用）时重渲染输入框内联 token。refChips 用 push 原地修改，
  *   watch 需 deep:true 才触发（否则选中后输入框不显示内容）。 */
