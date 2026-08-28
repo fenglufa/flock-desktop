@@ -1182,7 +1182,8 @@ watch(
   outline: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
 }
 .cta-editor:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
-.tok { color: #6c8cff; font-weight: 600; }
+:deep(.tok) { color: #6c8cff; font-weight: 600; }
+
 /* composer 的输入框用 .box 包裹后，内部 textarea 与空态 home-ta 一致：无边框透明、撑满宽度 */
 .composer .box .cta { border: 0; background: transparent; width: 100%; box-sizing: border-box; }
 .box .cta-editor { border: 0; background: transparent; width: 100%; box-sizing: border-box; }
