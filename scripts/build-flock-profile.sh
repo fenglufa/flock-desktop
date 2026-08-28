@@ -57,6 +57,14 @@ for p in $PLUGINS; do
     || { echo "error: add $p failed" >&2; exit 1; }
 done
 
+# Disable the official /api RPC gateway (dsh-host-apiproxy) in the flock profile:
+# it installs its own per-agent model selection, which would conflict with the
+# flock-runtime one (our self-built UI speaks /flock/v1 only, not /api). Overlay
+# on the profile's own cordis.patch.yml (a later load order than dsh-web-app's).
+PATCH_APP="$PROFILE_TMP/profiles/flock/cordis.patch.yml"
+printf '\n# Disable official /api gateway: Flock speaks /flock/v1 only; avoids '
+printf 'double model-selection installs\n- id: api-gateway\n  disabled: true\n' >> "$PATCH_APP"
+
 # Make the Flock plugins self-contained: replace pnpm links with real copies.
 FLOCK_NM="$PROFILE_TMP/profiles/flock/node_modules/@flock"
 for d in dsh-app dsh-runtime; do

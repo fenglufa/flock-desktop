@@ -18,7 +18,7 @@ import { resolve } from 'node:path'
 export const name = 'flock-runtime'
 
 /** agents/sessions 是执行；flockStore 是 flock-app 提供的落库服务（单向依赖，无循环）。 */
-export const inject = ['agents', 'sessions', 'flockStore']
+export const inject = ['agents', 'sessions', 'flockStore', 'permissionPresets']
 
 /**
  * 构造一条 user 消息（内联 dsh-llm 的 createUserMessage 最小实现）。
@@ -56,6 +56,63 @@ export function apply(ctx) {
   const bySession = new Map()
   // conversationId → 当前活跃 run 的回调 sinks（{ delta, end, error }）
   const activeRun = new Map()
+  // conversationId → 可变模型选择 { current, assembled }（本插件自管，见下）
+  const selectionByConv = new Map()
+
+  /** 默认模型选择（对齐 flock profile 的 agent-default-model，可用 env 覆盖）。 */
+  function defaultSelection() {
+    return {
+      provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
+      model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
+    }
+  }
+
+  /**
+   * 内联官方 dsh-agent 的 `installModelSelection`：在 agent 的 scoped ctx 上挂两个
+   * waterfall 监听，把 selection 应用到 prompt 组装与请求路由。刻意不 import
+   * @deepseek-ai/dsh-agent（link 包隔离），照抄其行为即可。
+   */
+  function installSelection(agent, selection) {
+    const agentCtx = agent.ctx
+    const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_a, _c, next) => {
+      const selected = selection.current
+      const assembled = await next()
+      selection.assembled = selected
+      if (selected === undefined) return assembled
+      return {
+        ...assembled,
+        variables: { ...assembled.variables, provider: selected.provider, model: selected.model },
+      }
+    })
+    const disposeRequest = agentCtx.on('agent/request', async (_payload, next) => {
+      const resolved = await next()
+      const selected = selection.assembled
+      if (selected === undefined) return resolved
+      const { reasoningEffort: _inherited, ...rest } = resolved
+      return {
+        ...rest,
+        provider: selected.provider,
+        model: selected.model,
+        ...(selected.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: selected.reasoningEffort }),
+      }
+    })
+    return () => {
+      disposeAssembly()
+      disposeRequest()
+    }
+  }
+
+  /** 当前会话模型：优先已选 selectionRef，其次已组装请求头，最后默认。 */
+  function currentModel(agent, selection) {
+    if (selection && selection.current !== undefined) return selection.current
+    const logged = agent.session.requestHeader?.()?.config
+    if (logged !== undefined && logged.model) {
+      return { provider: logged.provider, model: logged.model, ...(logged.reasoningEffort !== undefined ? { reasoningEffort: logged.reasoningEffort } : {}) }
+    }
+    return defaultSelection()
+  }
 
   /**
    * 把 DSH 产生的流式文本/最终回写/run 结束转发给调用方。
@@ -103,10 +160,25 @@ export function apply(ctx) {
   }
   ctx.on('session/event', handleSessionEvent)
 
+  /**
+   * 为该 conversation 建立可变模型选择并安装到 agent（自管，需 api-gateway 已剔除）。
+   * 幂等：重复调用只复用已建的 selectionRef。
+   */
+  function attachSelection(agent, conversationId) {
+    let entry = selectionByConv.get(conversationId)
+    if (entry && entry.agent === agent) return entry
+    const selection = { current: undefined, assembled: undefined }
+    installSelection(agent, selection)
+    const sel = { agent, selection }
+    selectionByConv.set(conversationId, sel)
+    return sel
+  }
+
   /** 取（或创建）conversation 对应的 live agent/session。 */
   async function ensureSession(conv) {
     const existing = byConv.get(conv.id)
     if (existing?.agent && ctx.agents.get(existing.sessionId)) {
+      attachSelection(existing.agent, conv.id)
       return existing
     }
     // 有 dsh_session_id 且进程内有 live session → 复用它。
@@ -115,8 +187,7 @@ export function apply(ctx) {
       const agent = ctx.agents.get(sessionId)
       if (agent) {
         const entry = { agent, sessionId }
-        byConv.set(conv.id, entry)
-        bySession.set(sessionId, conv.id)
+        afterSession(conv.id, entry)
         return entry
       }
     }
@@ -125,19 +196,22 @@ export function apply(ctx) {
     const handle = await ctx.agents.create({
       sessionId,
       meta: { cwd: conversationCwd() },
-      // persona 的 {{model}}/{{provider}} 占位需要显式模型，否则 turn 以
-      // "prompt variable {{model}} has no value" 报错。默认对齐 flock profile 的
-      // agent-default-model（deepseek-official / deepseek-v4-flash），可用 env 覆盖。
       agentOptions: {
         provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
         model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
       },
     })
     const entry = { agent: handle.agent, sessionId }
-    byConv.set(conv.id, entry)
-    bySession.set(sessionId, conv.id)
-    ctx.flockStore.setConversationSessionId(conv.id, sessionId)
+    afterSession(conv.id, entry)
     return entry
+  }
+
+  /** 会话就绪后的公共登记：byConv/bySession（以 conversationId 为键）+ 安装模型选择。 */
+  function afterSession(conversationId, entry) {
+    byConv.set(conversationId, entry)
+    bySession.set(entry.sessionId, conversationId)
+    attachSelection(entry.agent, conversationId)
+    ctx.flockStore.setConversationSessionId(conversationId, entry.sessionId)
   }
 
   /**
@@ -168,10 +242,61 @@ export function apply(ctx) {
     activeRun.delete(conversationId)
   }
 
+  /** 读当前会话模型（provider/model/reasoningEffort）。 */
+  async function sessionModel(conversationId) {
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) throw new Error(`conversation not found: ${conversationId}`)
+    const { agent } = await ensureSession(conv)
+    const sel = selectionByConv.get(conversationId)
+    return currentModel(agent, sel?.selection)
+  }
+
+  /** 设置当前会话模型/推理级别。selection 需完整 provider/model，reasoningEffort 可选。 */
+  async function selectModel(conversationId, next) {
+    if (!next || typeof next.provider !== 'string' || !next.model) {
+      throw new Error('selectModel requires { provider, model }')
+    }
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) throw new Error(`conversation not found: ${conversationId}`)
+    const { agent } = await ensureSession(conv)
+    let sel = selectionByConv.get(conversationId)
+    if (!sel) sel = attachSelection(agent, conversationId)
+    sel.selection.current = {
+      provider: next.provider,
+      model: next.model,
+      ...(typeof next.reasoningEffort === 'string' && next.reasoningEffort
+        ? { reasoningEffort: next.reasoningEffort }
+        : {}),
+    }
+    return sel.selection.current
+  }
+
+  /** 读当前会话权限 preset（workspace-write / read-only / danger-full-access 等）。 */
+  async function sessionPermission(conversationId) {
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) throw new Error(`conversation not found: ${conversationId}`)
+    const { agent } = await ensureSession(conv)
+    return ctx.permissionPresets.current(agent.session.events) ?? null
+  }
+
+  /** 设置当前会话权限 preset。 */
+  async function setPermission(conversationId, name) {
+    if (!name || typeof name !== 'string') throw new Error('setPermission requires a preset name')
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) throw new Error(`conversation not found: ${conversationId}`)
+    const { agent } = await ensureSession(conv)
+    ctx.permissionPresets.set(agent.session, name)
+    return { preset: name }
+  }
+
   ctx.provide('flockRuntime', {
     ensureSession: (conv) => ensureSession(conv),
     send,
     stream,
     abort,
+    sessionModel,
+    selectModel,
+    sessionPermission,
+    setPermission,
   })
 }

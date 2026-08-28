@@ -171,6 +171,73 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // session/:id/model、session/:id/permission：当前会话模型/推理级别与权限的读写。
+  if (rest.length === 3 && rest[0] === 'session') {
+    const id = rest[1]
+    const rt = ctx.get('flockRuntime')
+    if (!rt) {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (rest[2] === 'model') {
+      if (method === 'GET') {
+        try {
+          const m = await rt.sessionModel(id)
+          writeJson(res, 200, { ok: true, conversationId: id, model: m })
+        } catch (e) {
+          writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+        }
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        try {
+          const sel = await rt.selectModel(id, {
+            provider: body.provider,
+            model: body.model,
+            reasoningEffort: body.reasoningEffort,
+          })
+          writeJson(res, 200, { ok: true, conversationId: id, model: sel })
+        } catch (e) {
+          writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+        }
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    if (rest[2] === 'permission') {
+      if (method === 'GET') {
+        try {
+          const p = await rt.sessionPermission(id)
+          writeJson(res, 200, { ok: true, conversationId: id, permission: p })
+        } catch (e) {
+          writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+        }
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        try {
+          const p = await rt.setPermission(id, body.preset)
+          writeJson(res, 200, { ok: true, conversationId: id, permission: p.preset })
+        } catch (e) {
+          writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+        }
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    writeJson(res, 404, { ok: false, error: { code: 'not-found', path: url.pathname } })
+    return
+  }
+
   writeJson(res, 404, { ok: false, error: { code: 'not-found', path: url.pathname } })
 }
 
