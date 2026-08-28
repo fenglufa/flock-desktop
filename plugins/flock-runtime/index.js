@@ -271,6 +271,39 @@ export function apply(ctx) {
     return sel.selection.current
   }
 
+  /** 模型候选目录：provider + 可选模型 + 推理级别（供前端下拉）。DeepSeek 推理级别为 off/low/high/max。 */
+  async function modelCatalog() {
+    let providers = []
+    let models = []
+    const llm = ctx.get('llm')
+    if (llm && typeof llm.listProviders === 'function') {
+      try {
+        providers = (await llm.listProviders()) || []
+      } catch { providers = [] }
+    }
+    if (llm && typeof llm.listModels === 'function' && providers.length) {
+      // 汇总每个 provider 的模型（返回 LlmModelInfo，含 id/name/contextWindow）。
+      for (const p of providers) {
+        try {
+          const list = (await llm.listModels(p.id)) || []
+          models = models.concat(list.map((m) => ({ provider: p.id, id: m.id, name: m.name ?? m.id })))
+        } catch { /* 单个 provider 失败不阻断 */ }
+      }
+    }
+    // 兜底：若 catalog 拿不到，给 DeepSeek 官方已知模型。
+    if (!models.length) {
+      models = [
+        { provider: 'deepseek-official', id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' },
+        { provider: 'deepseek-official', id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
+      ]
+    }
+    return {
+      providers: providers.map((p) => p.id),
+      models,
+      reasoningEfforts: ['off', 'low', 'high', 'max'],
+    }
+  }
+
   /** 读当前会话权限 preset（workspace-write / read-only / danger-full-access 等）。 */
   async function sessionPermission(conversationId) {
     const conv = ctx.flockStore.getConversation(conversationId)
@@ -296,6 +329,7 @@ export function apply(ctx) {
     abort,
     sessionModel,
     selectModel,
+    modelCatalog,
     sessionPermission,
     setPermission,
   })

@@ -78,6 +78,22 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // catalog/model：模型候选目录（下拉用）
+  if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'model') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.modelCatalog !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      const c = await rt.modelCatalog()
+      writeJson(res, 200, { ok: true, catalog: c })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 1 && rest[0] === 'conversations') {
     if (method === 'GET') {
       writeJson(res, 200, { ok: true, conversations: store.listConversations() })
