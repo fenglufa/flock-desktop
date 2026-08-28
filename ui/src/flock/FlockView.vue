@@ -9,6 +9,8 @@ import {
   sendMessageStreaming,
   fetchConfig,
   fetchCatalog,
+  fetchSessionModel,
+  fetchSessionPermission,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -50,6 +52,51 @@ const rLabel: Record<string, string> = {
   high: "High",
   max: "Max",
 };
+
+// B2-会话态：当前打开会话的模型/推理/权限（底部栏展示与切换）
+const convModel = ref<ModelSelection | null>(null);
+const convPermission = ref<string | null>(null);
+
+const modelName = computed(() => {
+  const id = convModel.value?.model;
+  const hit = catalog.value?.models.find((m) => m.id === id);
+  return hit?.name ?? id ?? "—";
+});
+
+async function loadConvMeta(conversationId: string) {
+  try {
+    const m = await fetchSessionModel(conversationId);
+    if (m.ok) convModel.value = m.model;
+  } catch (e) {
+    console.error("load session model failed:", e);
+  }
+  try {
+    const p = await fetchSessionPermission(conversationId);
+    if (p.ok) convPermission.value = p.permission;
+  } catch (e) {
+    console.error("load session permission failed:", e);
+  }
+}
+
+async function setConvModel(sel: ModelSelection) {
+  if (!activeConvId.value) return;
+  convModel.value = { ...sel };
+  try {
+    await selectSessionModel(activeConvId.value, sel);
+  } catch (e) {
+    console.error("select model failed:", e);
+  }
+}
+
+async function setConvPermission(preset: string) {
+  if (!activeConvId.value) return;
+  convPermission.value = preset;
+  try {
+    await setSessionPermission(activeConvId.value, preset);
+  } catch (e) {
+    console.error("set permission failed:", e);
+  }
+}
 
 const current = computed(() => {
   const v = views[mode.value];
@@ -123,6 +170,7 @@ async function openConv(conv: Conversation) {
   activeConvId.value = conv.id;
   sessionTitle.value = conv.title || "新会话";
   msgs.value = [];
+  void loadConvMeta(conv.id);
   try {
     const r = await listMessages(conv.id);
     msgs.value = r.messages;
@@ -164,6 +212,8 @@ async function sendInboxText(content: string) {
         console.error("apply home model/permission failed:", e);
       }
     }
+    // 会话态模型/权限刷新到底部栏（含刚应用的值）。
+    void loadConvMeta(conv.id);
 
     // 本地立即显示 user 消息
     msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
@@ -452,7 +502,32 @@ watch(
         class="composer"
       >
         <div class="tools">
-          <span v-for="t in current.tools" :key="t" class="tchip">{{ t }}</span>
+          <select
+            class="mini-select"
+            title="权限"
+            :value="convPermission ?? 'workspace-write'"
+            @change="setConvPermission(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="p in cfg?.presets ?? ['workspace-write','read-only','danger-full-access']" :key="p" :value="p">{{ presets[p] ?? p }}</option>
+          </select>
+          <select
+            class="mini-select"
+            title="推理级别"
+            :value="convModel?.reasoningEffort ?? ''"
+            @change="setConvModel({ provider: convModel?.provider ?? 'deepseek-official', model: convModel?.model ?? 'deepseek-v4-flash', reasoningEffort: ($event.target as HTMLSelectElement).value || undefined })"
+          >
+            <option value="">默认</option>
+            <option v-for="r in catalog?.reasoningEfforts ?? ['off','low','high','max']" :key="r" :value="r">{{ rLabel[r] ?? r }}</option>
+          </select>
+          <select
+            class="mini-select"
+            title="模型"
+            :value="convModel?.model ?? ''"
+            @change="setConvModel({ provider: 'deepseek-official', model: ($event.target as HTMLSelectElement).value, reasoningEffort: convModel?.reasoningEffort })"
+          >
+            <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
+          </select>
+          <span class="tchip">{{ modelName }}</span>
         </div>
         <div class="row">
           <textarea v-model="composerInput" class="cta" rows="2" :placeholder="current.placeholder" @keydown.enter.prevent="sendMessage"></textarea>
