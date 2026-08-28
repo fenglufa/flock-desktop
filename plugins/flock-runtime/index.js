@@ -443,6 +443,12 @@ export function apply(ctx) {
 
   ctx.provide('flockRuntime', {
     ensureSession: (conv) => ensureSession(conv),
+    /** 确保某 conversation 已建 DSH agent（无则建），供空态/底部 @// 用。 */
+    async ensureAgent(conversationId) {
+      const conv = ctx.flockStore.getConversation(conversationId)
+      if (!conv) throw new Error(`conversation not found: ${conversationId}`)
+      return ensureSession(conv)
+    },
     send,
     stream,
     abort,

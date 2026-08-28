@@ -113,7 +113,23 @@ const commandOpen = ref(false);
 const commandItems = ref<FlockCommand[]>([]);
 const commandFiltered = ref<FlockCommand[]>([]);
 
+/** 确保已有一个会话可依附（空态首次输入 @/ 时创建默认会话，对齐官方空态=真会话）。 */
+async function ensureConversationReady() {
+  if (activeConvId.value) return activeConvId.value;
+  const r = await createConversation({
+    kind: "inbox",
+    title: "新会话",
+    presetId: homePreset.value || undefined,
+    workspace: homeWorkspace.value || undefined,
+  });
+  const conv = r.conversation;
+  conversations.value.unshift(conv);
+  activeConvId.value = conv.id;
+  return conv.id;
+}
+
 async function openCommandMenu(filter: string) {
+  await ensureConversationReady();
   if (!activeConvId.value) return;
   // 命令集小，首次拉取后缓存
   let items = commandItems.value;
@@ -144,7 +160,8 @@ const atOpen = ref(false);
 const atItems = ref<Conversation[]>([]);
 const atFiltered = ref<Conversation[]>([]);
 
-function openAtMenu(filter: string) {
+async function openAtMenu(filter: string) {
+  await ensureConversationReady();
   atItems.value = conversations.value;
   const kw = filter.slice(1).toLowerCase().trim();
   atFiltered.value = atItems.value.filter(
@@ -166,7 +183,7 @@ function onComposerInput() {
     void openCommandMenu(t);
   } else if (t.startsWith("@")) {
     commandOpen.value = false;
-    openAtMenu(t);
+    void openAtMenu(t);
   } else {
     atOpen.value = false;
     commandOpen.value = false;
