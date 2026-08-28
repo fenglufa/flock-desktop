@@ -235,8 +235,6 @@ const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind =
 
 // —— 输入框内联高亮（contenteditable）：已选引用（@/）在输入框内渲染为蓝色 token，
 //    不再显示输入框上/下方的浮层 chips 条。
-const composerHtml = ref("");
-const homeHtml = ref("");
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -251,22 +249,32 @@ function renderRefs(plain: string): string {
   return html;
 }
 function rebuildComposerHtml() {
-  composerHtml.value = renderRefs(composerInput.value);
-  setTimeout(() => moveEditorCursorToEnd("composer"), 0);
+  const el = editorEls.composer;
+  if (!el) return;
+  el.innerHTML = renderRefs(composerInput.value);
+  setTimeout(() => placeCaretAfterToken(el), 0);
 }
 function rebuildHomeHtml() {
-  homeHtml.value = renderRefs(homeInput.value);
+  const el = editorEls.home;
+  if (!el) return;
+  el.innerHTML = renderRefs(homeInput.value);
+  setTimeout(() => placeCaretAfterToken(el), 0);
 }
 const editorEls: Record<string, HTMLElement | null> = { composer: null, home: null };
-function moveEditorCursorToEnd(which: "composer" | "home") {
-  const el = editorEls[which];
-  if (!el) return;
+/** 把光标定位到刚插入的引用 token(@/文件 等)之后；无 token 则放到末尾。 */
+function placeCaretAfterToken(el: HTMLElement) {
+  const toks = el.querySelectorAll(".tok");
   const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
+  if (toks.length) {
+    range.setStartAfter(toks[toks.length - 1] as Node);
+  } else {
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
   const sel = getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
+  el.focus?.();
 }
 function onEditorInput(which: "composer" | "home", raw: string) {
   if (which === "composer") {
@@ -545,7 +553,6 @@ function startInbox(text?: string) {
   const q = text || homeInput.value.trim() || "你好";
   homeInput.value = "";
   refChips.value = [];
-  homeHtml.value = "";
   if (editorEls.home) editorEls.home.innerHTML = "";
   void sendInboxText(q);
 }
@@ -555,7 +562,6 @@ function sendMessage() {
   if (!t) return;
   composerInput.value = "";
   refChips.value = [];
-  composerHtml.value = "";
   if (editorEls.composer) editorEls.composer.innerHTML = "";
   // 带附件名随消息发送（最小支持；完整上传后续）
   const attachText = attachments.value.length
@@ -736,7 +742,7 @@ watch(
               <button class="proj-btn" type="button" @click="pickProjectDir">
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
-              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" v-html="homeHtml" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown.enter.prevent="startInbox()"></div>
+              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown.enter.prevent="startInbox()"></div>
               <div v-if="commandOpen || atOpen" class="home-menu">
                 <template v-if="commandOpen && commandFiltered.length">
                   <div class="menu-group-title">命令</div>
@@ -942,7 +948,6 @@ watch(
             contenteditable="true"
             spellcheck="false"
             :data-placeholder="current.placeholder"
-            v-html="composerHtml"
             :ref="(el) => (editorEls.composer = el as HTMLElement | null)"
             @input="onEditorInput('composer', ($event.currentTarget as HTMLElement).innerText)"
             @blur="closeCommandMenu"
