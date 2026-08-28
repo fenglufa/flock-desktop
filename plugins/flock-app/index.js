@@ -299,6 +299,19 @@ async function handleV1(ctx, store, req, res) {
       writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
       return
     }
+    if (rest[2] === 'commands') {
+      if (method === 'GET') {
+        try {
+          const cmds = await rt.listCommands(id)
+          writeJson(res, 200, { ok: true, conversationId: id, commands: cmds })
+        } catch (e) {
+          writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+        }
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
     writeJson(res, 404, { ok: false, error: { code: 'not-found', path: url.pathname } })
     return
   }

@@ -327,6 +327,23 @@ export function apply(ctx) {
     return { id: ws.id, title: ws.title ?? basenamePath(ws.path), path: ws.path }
   }
 
+  /** 可用 / 命令（agent-scoped）：{ name(无斜杠), description }，供前端 / 菜单。 */
+  async function listCommands(conversationId) {
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) return []
+    const { agent } = await ensureSession(conv)
+    const cmds = ctx.get('commands')
+    if (!cmds || typeof cmds.list !== 'function') return []
+    try {
+      const list = cmds.list(agent) || []
+      return list
+        .map((c) => ({ name: c.name, description: typeof c.description === 'string' ? c.description : '' }))
+        .filter((c) => c.name && !c.name.startsWith('__'))
+    } catch {
+      return []
+    }
+  }
+
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
   function defaultConfig() {
     return {
@@ -399,6 +416,7 @@ export function apply(ctx) {
     listPresets,
     listWorkspaces,
     createWorkspace,
+    listCommands,
     sessionPermission,
     setPermission,
   })
