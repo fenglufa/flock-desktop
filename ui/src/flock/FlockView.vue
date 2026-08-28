@@ -70,12 +70,6 @@ const rLabel: Record<string, string> = {
 const convModel = ref<ModelSelection | null>(null);
 const convPermission = ref<string | null>(null);
 
-const modelName = computed(() => {
-  const id = convModel.value?.model;
-  const hit = catalog.value?.models.find((m) => m.id === id);
-  return hit?.name ?? id ?? "—";
-});
-
 async function loadConvMeta(conversationId: string) {
   try {
     const m = await fetchSessionModel(conversationId);
@@ -845,7 +839,6 @@ watch(
             >
               <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
             </select>
-            <span class="tchip">{{ modelName }}</span>
             <button class="send-round on" type="button" @click="sendMessage">↑</button>
           </div>
         </div>

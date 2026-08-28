@@ -57,6 +57,37 @@ for p in $PLUGINS; do
     || { echo "error: add $p failed" >&2; exit 1; }
 done
 
+# Install the official dsh-base server plugin set that `dsh web` ships but which
+# is NOT part of dsh-web-app's minimal dependency closure. Without these the
+# agent runtime has no tool scheduler: ctx.tools[TOOL_RUNTIME_SCHEDULER] is
+# undefined and every agent run crashes with
+# `Cannot read properties of undefined (reading 'prepare')`.
+# (Known-good set, mirroring the official web profile's dsh-base layer.)
+DASH_BASE_PLUGINS="
+dsh-agent-loop dsh-agent-instructions dsh-system-prompt
+dsh-tool-fs dsh-tool-fs-search dsh-tool-bash dsh-tool-str-replace-editor dsh-tool-jobs
+dsh-tool-subagent dsh-tool-subagent-control dsh-tool-subagent-report
+dsh-tool-todo dsh-tool-goal dsh-tool-ralph dsh-tool-workflow dsh-tool-web
+dsh-sandbox-local dsh-sandbox-policy dsh-fs-sandbox dsh-fs-observation-policy
+dsh-subprocess-local dsh-shell-env dsh-bash-sandbox dsh-pwsh-sandbox
+dsh-permission-presets dsh-user-approval dsh-llm-retry dsh-llm-deepseek
+dsh-command-feedback dsh-command-goal dsh-command-compact
+dsh-plan-mode dsh-goal-round-driver dsh-compaction-basic
+dsh-compaction-tool-result-pruner dsh-repeat-tool-reminder
+dsh-session-persistence-jsonl dsh-session-query-sqlite
+dsh-session-title-first-prompt-llm dsh-session-telemetry-otel
+dsh-session-checkpoint-policy dsh-spill-local dsh-spill-policy
+dsh-token-meter dsh-skill-badge dsh-skill-filesystem dsh-jobs-local
+dsh-attachment-local dsh-credentials-local dsh-settings-file
+dsh-subagent-spawn-in-process dsh-subagent-fork-in-process
+dsh-workflow-worker-thread
+"
+for p in $DASH_BASE_PLUGINS; do
+  echo "==> dsh plugin --profile flock add @deepseek-ai/$p@$DSH_VERSION"
+  dsh plugin --profile flock add "@deepseek-ai/$p@$DSH_VERSION" \
+    || { echo "error: add $p failed" >&2; exit 1; }
+done
+
 # Disable the official /api RPC gateway (dsh-host-apiproxy) in the flock profile:
 # it installs its own per-agent model selection, which would conflict with the
 # flock-runtime one (our self-built UI speaks /flock/v1 only, not /api). Overlay
