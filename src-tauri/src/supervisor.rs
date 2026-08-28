@@ -189,6 +189,9 @@ impl Supervisor {
     }
 
     fn start_worker(&self) {
+        // dsh credentials-local 要求 .credentials.yaml owner-only；历史遗留的 0644
+        // 会在启动时把 dsh 拒绝而出错，先兜底修正。
+        credentials::ensure_dsh_credentials_owner_only(&self.paths.credentials_yaml);
         if self.worker_running.swap(true, Ordering::SeqCst) {
             return;
         }

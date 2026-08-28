@@ -103,7 +103,30 @@ pub fn persist_dsh_credentials(path: &std::path::Path, key: &str) -> Result<(), 
     let tmp = path.with_extension("yaml.tmp");
     std::fs::write(&tmp, body)
         .map_err(|e| format!("failed to write dsh credentials: {e}"))?;
+    // dsh credentials-local 要求 .credentials.yaml owner-only（0600）；默认 0644 会令 dsh 拒绝启动。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("failed to set 0600 on dsh credentials: {e}"))?;
+    }
     std::fs::rename(&tmp, path).map_err(|e| format!("failed to persist dsh credentials: {e}"))
+}
+
+/// 确保 dsh 的 .credentials.yaml 是 owner-only（0600），否则 dsh credentials-local
+/// 会在启动时拒绝。用于兜底修正历史遗留的 0644 文件。
+pub fn ensure_dsh_credentials_owner_only(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        if path.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
 }
 
 pub fn restore_env_from_keyring() {
