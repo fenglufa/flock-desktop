@@ -58,10 +58,18 @@ export function openFlockDb(dbPath = defaultDbPath()) {
   const now = () => Date.now()
 
   return {
-    /** 最近对话列表（updated_at 倒序）。 */
+    /** 最近对话列表（按最后一条消息时间倒序；无消息的空会话回退到创建时间）。 */
     listConversations() {
       const rows = db
-        .prepare('SELECT * FROM conversations ORDER BY updated_at DESC')
+        // 按最后一条真实消息时间排序；无消息的空会话回退到其创建时间。
+        // 不直接用 updated_at，避免读/运行状态变化导致的顺序抖动。
+        .prepare(`
+          SELECT * FROM conversations
+          ORDER BY COALESCE(
+            (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = conversations.id),
+            conversations.created_at
+          ) DESC
+        `)
         .all()
       return rows.map(normalizeConversation)
     },
