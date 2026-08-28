@@ -46,7 +46,7 @@ const streamingText = ref("");
 // B2：模型 / 推理 / 权限（空态所选 = 将创建会话的配置）
 const cfg = ref<FlockConfig | null>(null);
 const catalog = ref<ModelCatalog | null>(null);
-const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash" });
+const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
 const presetsList = ref<AgentPresetInfo[]>([]);
 const homePreset = ref("");
 const workspacesList = ref<AgentWorkspaceInfo[]>([]);
@@ -472,7 +472,12 @@ onMounted(() => {
       if (c.ok && c.config) {
         cfg.value = c.config;
         homePermission.value = c.config.permission;
-        if (c.config.model) homeModel.value = { ...c.config.model };
+        if (c.config.model) {
+          homeModel.value = {
+            ...c.config.model,
+            reasoningEffort: c.config.model.reasoningEffort ?? "high",
+          };
+        }
       }
     } catch (e) {
       console.error("load config failed:", e);
@@ -892,7 +897,22 @@ watch(
 .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
 .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
 .plus-mini { line-height: 1; }
-.mini-select { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; outline: 0; max-width: 160px; }
+.mini-select {
+  /* 对照 docs/index.html 的 .mini 胶囊：透明背景 + 描边 + muted 文字 + 99px 圆角，
+     appearance:none 去掉原生玻璃外观。 */
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 99px;
+  padding: 5px 10px;
+  font-size: 12px;
+  outline: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  max-width: 160px;
+  cursor: pointer;
+}
+.mini-select:hover { color: var(--text); border-color: var(--accent); }
 .send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; }
 .send-round.on { background: var(--accent); }
 .sugs { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
