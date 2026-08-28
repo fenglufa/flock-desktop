@@ -243,8 +243,27 @@ export function apply(ctx) {
   async function send(conversationId, text, sinks) {
     const conv = ctx.flockStore.getConversation(conversationId)
     if (!conv) throw new Error(`conversation not found: ${conversationId}`)
-    const { agent } = await ensureSession(conv)
+    const agent = (await ensureSession(conv)).agent
     if (sinks) activeRun.set(conversationId, sinks)
+
+    // `/` 开头 → 作为 DSH 命令执行（不进模型，经命令系统路由）。
+    if (typeof text === 'string' && /^\//.test(text.trim())) {
+      const cmds = ctx.get('commands')
+      const ac = new AbortController()
+      if (cmds && typeof cmds.execute === 'function') {
+        const exec = await cmds.execute(agent, text.trim(), [], ac.signal)
+        if (exec !== undefined) {
+          // 命令已执行（成功/失败）。执行结果文本经 delta 回显（如果有）。
+          const r = exec.result
+          if (r && r.text) {
+            sinks?.delta?.(typeof r.text === 'string' ? r.text : '')
+          }
+          return { accepted: true, sessionId: agent.id, command: true }
+        }
+      }
+      // execute 返回 undefined = 未知/非命令词，退化按普通消息发送（模型可能报错）。
+    }
+
     const message = createFlockUserMessage(text)
     agent.followup(message)
     return { accepted: true, sessionId: agent.id }
