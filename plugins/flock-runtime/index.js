@@ -384,6 +384,7 @@ export function apply(ctx) {
     }
     if (llm && typeof llm.listModels === 'function' && providers.length) {
       // 汇总每个 provider 的模型（返回 LlmModelInfo，含 id/name/contextWindow）。
+      // 通用多厂商：每个 provider 各自返回其 catalog（含自定义 provider）。
       for (const p of providers) {
         try {
           const list = (await llm.listModels(p.id)) || []
@@ -391,7 +392,24 @@ export function apply(ctx) {
         } catch { /* 单个 provider 失败不阻断 */ }
       }
     }
-    // 兜底：若 catalog 拿不到，给 DeepSeek 官方已知模型。
+    // DeepSeek 官方 catalog 只内置 v4 三款；OpenAI 兼容命名（deepseek-v4/chat/reasoner）
+    // 同为 DeepSeek API 可路由的模型。把这两组并集加入，让模型下拉可选更全
+    //（其余 provider 仍走各自 listModels，天然多厂商）。
+    if (!providers.length || providers.some((p) => p.id === 'deepseek-official')) {
+      const extra = [
+        { provider: 'deepseek-official', id: 'deepseek-v4', name: 'DeepSeek-V4' },
+        { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek-Chat' },
+        { provider: 'deepseek-official', id: 'deepseek-reasoner', name: 'DeepSeek-Reasoner' },
+      ]
+      const known = new Set(models.map((m) => `${m.provider}:${m.id}`))
+      for (const e of extra) {
+        if (!known.has(`${e.provider}:${e.id}`)) {
+          models.push(e)
+          known.add(`${e.provider}:${e.id}`)
+        }
+      }
+    }
+    // 兜底：若 catalog 完全拿不到，给 DeepSeek 官方已知模型。
     if (!models.length) {
       models = [
         { provider: 'deepseek-official', id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' },
