@@ -62,8 +62,13 @@ done
 # flock-runtime one (our self-built UI speaks /flock/v1 only, not /api). Overlay
 # on the profile's own cordis.patch.yml (a later load order than dsh-web-app's).
 PATCH_APP="$PROFILE_TMP/profiles/flock/cordis.patch.yml"
-printf '\n# Disable official /api gateway: Flock speaks /flock/v1 only; avoids '
-printf 'double model-selection installs\n- id: api-gateway\n  disabled: true\n' >> "$PATCH_APP"
+# dsh 默认生成一个 `[]` 空 patch；去掉它，把我们的 patch（含注释）写成顶层 list，
+# 否则 `[]` + `- id:` 会产生两个顶层文档导致 YAML 解析失败。
+if [ -f "$PATCH_APP" ]; then
+  sed -i.bak '/^\[\]$/d' "$PATCH_APP"
+  rm -f "$PATCH_APP.bak"
+fi
+printf '# Disable official /api gateway: Flock speaks /flock/v1 only.\n- id: api-gateway\n  disabled: true\n' >> "$PATCH_APP"
 
 # Make the Flock plugins self-contained: replace pnpm links with real copies.
 FLOCK_NM="$PROFILE_TMP/profiles/flock/node_modules/@flock"
