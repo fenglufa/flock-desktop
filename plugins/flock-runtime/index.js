@@ -126,17 +126,63 @@ export function apply(ctx) {
    * 官方 dsh-session-persistence 用宿主 ctx 订阅 `session/event` 即可收到事件，
    * 这里同一订阅同时负责：流式 delta 泵给 SSE、assistant 落库、状态与 run 生命周期。
    */
+  // 收尾：把累积的 assistant 文本落库并把会话置 idle（幂等）。
+  function flushAssistant(conversationId) {
+    const run = activeRun.get(conversationId)
+    if (!run) return
+    if (run.buf && run.buf.trim()) {
+      ctx.flockStore.addMessage(conversationId, { role: 'assistant', content: run.buf })
+      run.buf = ''
+      ctx.flockStore.setConversationStatus(conversationId, 'idle')
+    }
+  }
+
+  // 结束当前 run 并让其进入完成态。
+  function endOk(conversationId) {
+    flushAssistant(conversationId)
+    const run = activeRun.get(conversationId)
+    if (run) {
+      activeRun.delete(conversationId)
+      run.end()
+    }
+  }
+
+  // 结束当前 run 并让其进入错误态。
+  function endError(conversationId, err) {
+    ctx.flockStore.setConversationStatus(conversationId, 'error')
+    const run = activeRun.get(conversationId)
+    if (run) {
+      activeRun.delete(conversationId)
+      run.error?.(err)
+    }
+  }
+
   function handleSessionEvent(session, event) {
     try {
       if (!event || typeof event.type !== 'string') return
       const conversationId = bySession.get(session.id)
       if (!conversationId) return // 非 Flock 发起的会话不处理
       const run = activeRun.get(conversationId)
+      if (run) {
+        if (run.buf === undefined) run.buf = ''
+        if (!run.flushed) run.flushed = false
+      }
 
       if (event.type === 'assistant/chunk') {
         const chunk = event.data?.chunk
-        if (run && chunk && chunk.type === 'text-delta' && chunk.text) {
+        if (!chunk || !run) return
+        if (chunk.type === 'text-delta' && chunk.text) {
+          run.buf += chunk.text
           run.delta(chunk.text)
+        } else if (chunk.type === 'finish') {
+          // 一个 run 结束标记；若携带错误则走错误路径。
+          const r = chunk.reason
+          if (r && (r.kind === 'error' || (r.failure || r.error))) {
+            endError(conversationId, r.error ?? r.failure ?? new Error('run failed'))
+          } else {
+            flushAssistant(conversationId)
+            if (run) run.delta('') // 收尾（可选）
+          }
         }
         return
       }
@@ -145,20 +191,21 @@ export function apply(ctx) {
         const content = am ? textOf(am.content) : ''
         if (content) {
           ctx.flockStore.addMessage(conversationId, { role: 'assistant', content })
+          if (run) run.buf = '' // 以完整消息为准
           ctx.flockStore.setConversationStatus(conversationId, 'idle')
         }
         return
       }
       if (event.type === 'assistant/error') {
-        ctx.flockStore.setConversationStatus(conversationId, 'error')
-        run?.error?.(event.data?.error ?? new Error('assistant error'))
+        endError(conversationId, event.data?.error ?? new Error('assistant error'))
         return
       }
       if (event.type === 'turn/end') {
-        // 该 conversation 当前 run（SSE）结束。
-        if (run) {
-          activeRun.delete(conversationId)
-          run.end()
+        const reason = event.data?.reason
+        if (reason && reason.kind === 'error') {
+          endError(conversationId, reason.error ?? new Error('turn failed'))
+        } else {
+          endOk(conversationId)
         }
       }
     } catch (err) {
