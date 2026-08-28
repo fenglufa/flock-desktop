@@ -227,24 +227,63 @@ function pickAt(c: AtCandidate) {
   commandOpen.value = false;
 }
 
-/** 已选引用（@文件/会话、/命令/技能）以蓝色 chip 展示在输入框上方，近似官方 token。 */
+/** 已选引用（@文件/会话、/命令/技能）：在输入框内联渲染为蓝色 token。 */
 const refChips = ref<{ kind: string; label: string }[]>([]);
-function removeRefChip(i: number) {
-  refChips.value.splice(i, 1);
-}
 /** @ 候选分组：文件/文件夹 在上，会话 在下。 */
 const atFileFiltered = computed(() => atFiltered.value.filter((c) => c.kind !== "session"));
 const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind === "session"));
 
-function onComposerInput() {
-  inputSrc.value = "composer";
-  detectInput(composerInput.value);
+// —— 输入框内联高亮（contenteditable）：已选引用（@/）在输入框内渲染为蓝色 token，
+//    不再显示输入框上/下方的浮层 chips 条。
+const composerHtml = ref("");
+const homeHtml = ref("");
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-
-function onHomeInput() {
-  inputSrc.value = "home";
-  detectInput(homeInput.value);
+/** 把纯文本里属于已选引用（refChips）的片段包成蓝色 token，其余原样。 */
+function renderRefs(plain: string): string {
+  let html = escapeHtml(plain);
+  for (const r of refChips.value) {
+    const esc = escapeHtml(r.label);
+    const i = html.indexOf(esc);
+    if (i >= 0) html = html.slice(0, i) + `<b class="tok">${esc}</b>` + html.slice(i + esc.length);
+  }
+  return html;
 }
+function rebuildComposerHtml() {
+  composerHtml.value = renderRefs(composerInput.value);
+  queueMicrotask(() => moveEditorCursorToEnd("composer"));
+}
+function rebuildHomeHtml() {
+  homeHtml.value = renderRefs(homeInput.value);
+}
+const editorEls: Record<string, HTMLElement | null> = { composer: null, home: null };
+function moveEditorCursorToEnd(which: "composer" | "home") {
+  const el = editorEls[which];
+  if (!el) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  const sel = getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+function onEditorInput(which: "composer" | "home", raw: string) {
+  if (which === "composer") {
+    composerInput.value = raw;
+    inputSrc.value = "composer";
+    detectInput(raw);
+  } else {
+    homeInput.value = raw;
+    inputSrc.value = "home";
+    detectInput(raw);
+  }
+}
+/** refChips 变化（选中/删除引用）时重渲染输入框内联 token。 */
+watch(refChips, () => {
+  rebuildComposerHtml();
+  rebuildHomeHtml();
+});
 
 /** 当前正在检测 @/ 的输入源（空态首页 home 或底部 composer）。 */
 const inputSrc = ref<"home" | "composer">("composer");
@@ -686,13 +725,7 @@ watch(
               <button class="proj-btn" type="button" @click="pickProjectDir">
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
-              <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @input="onHomeInput" @keydown.enter.prevent="startInbox()"></textarea>
-              <div v-if="refChips.length" class="ref-chips">
-                <span v-for="(r, i) in refChips" :key="i" class="ref-chip">
-                  <span class="ref-dot">{{ r.kind === "command" ? "/" : "@" }}</span>{{ r.label.replace(/^[@/]/, "") }}
-                  <button type="button" class="ref-del" @click="removeRefChip(i)">×</button>
-                </span>
-              </div>
+              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" v-html="homeHtml" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown.enter.prevent="startInbox()"></div>
               <div v-if="commandOpen || atOpen" class="home-menu">
                 <template v-if="commandOpen && commandFiltered.length">
                   <div class="menu-group-title">命令</div>
@@ -841,12 +874,6 @@ watch(
         class="composer"
       >
         <div class="box">
-          <div v-if="refChips.length" class="ref-chips">
-            <span v-for="(r, i) in refChips" :key="i" class="ref-chip">
-              <span class="ref-dot">{{ r.kind === "command" ? "/" : "@" }}</span>{{ r.label.replace(/^[@/]/, "") }}
-              <button type="button" class="ref-del" @click="removeRefChip(i)">×</button>
-            </span>
-          </div>
           <div v-if="commandOpen" class="cmd-menu">
             <template v-if="commandFiltered.length">
               <div class="menu-group-title">命令</div>
@@ -899,15 +926,17 @@ watch(
               <span class="cmd-desc">{{ c.sub }}</span>
             </button>
           </div>
-          <textarea
-            v-model="composerInput"
-            class="cta"
-            rows="2"
-            :placeholder="current.placeholder"
-            @input="onComposerInput"
+          <div
+            class="cta cta-editor"
+            contenteditable="true"
+            spellcheck="false"
+            :data-placeholder="current.placeholder"
+            v-html="composerHtml"
+            :ref="(el) => (editorEls.composer = el as HTMLElement | null)"
+            @input="onEditorInput('composer', ($event.currentTarget as HTMLElement).innerText)"
             @blur="closeCommandMenu"
             @keydown.enter.prevent="sendMessage"
-          ></textarea>
+          ></div>
           <div v-if="attachments.length" class="attach-row">
             <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
               📎 {{ a.name }}
@@ -1125,8 +1154,16 @@ watch(
 .cmd-name { color: var(--accent); font-weight: 600; font-size: 13px; }
 .cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
+.cta-editor {
+  min-height: 44px; background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px;
+  outline: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+}
+.cta-editor:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+.tok { color: #6c8cff; font-weight: 600; }
 /* composer 的输入框用 .box 包裹后，内部 textarea 与空态 home-ta 一致：无边框透明、撑满宽度 */
 .composer .box .cta { border: 0; background: transparent; width: 100%; box-sizing: border-box; }
+.box .cta-editor { border: 0; background: transparent; width: 100%; box-sizing: border-box; }
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
