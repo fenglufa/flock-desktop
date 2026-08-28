@@ -158,6 +158,22 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // catalog/skills：列出可用技能（供 / 菜单“技能”分组）
+  if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'skills') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listSkills !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      const s = await rt.listSkills()
+      writeJson(res, 200, { ok: true, skills: s })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 1 && rest[0] === 'conversations') {
     if (method === 'GET') {
       writeJson(res, 200, { ok: true, conversations: store.listConversations() })

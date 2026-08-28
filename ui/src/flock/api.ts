@@ -207,6 +207,16 @@ export function fetchCommands(
   return json(`/flock/v1/session/${conversationId}/commands`);
 }
 
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export function fetchSkills(): Promise<{ ok: boolean; skills: SkillInfo[] }> {
+  return json("/flock/v1/catalog/skills");
+}
+
 export function fetchSessionModel(
   conversationId: string,
 ): Promise<{ ok: boolean; conversationId: string; model: ModelSelection }> {

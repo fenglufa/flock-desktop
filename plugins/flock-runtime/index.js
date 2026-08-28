@@ -245,30 +245,42 @@ export function apply(ctx) {
         return entry
       }
     }
-    // 否则创建一个 agent+session（以 conversation.id 作为稳定 sessionId）。
+    // 否则创建一个 agent+session（以 conversation.id 作为稳定 sessionId；
+    // 若它与 DSH 已持久化的 session 冲突（重启后残留 id 会让 store.has 判真，
+    // create 抛 already exists），改用随机后缀的新 id 重试，避免对话失败）。
     if (!sessionId) sessionId = conv.id
-    const handle = await ctx.agents.create({
-      sessionId,
-      meta: {
-        cwd: conv.workspace || conversationCwd(),
-        ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
-      },
-      agentOptions: {
-        provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
-        model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
-      },
-      // 若会话指定了 agent preset（模式），在 agent scoped ctx 挂载它。
-      ...(conv.presetId
-        ? {
-            setup: async (agentCtx) => {
-              const presets = ctx.get('agentPresets')
-              if (presets && typeof presets.mount === 'function') {
-                await presets.mount(agentCtx, conv.presetId)
+    let handle
+    let attempts = 0
+    for (;;) {
+      try {
+        handle = await ctx.agents.create({
+          sessionId,
+          meta: {
+            cwd: conv.workspace || conversationCwd(),
+            ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
+          },
+          agentOptions: {
+            provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
+            model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
+          },
+          ...(conv.presetId
+            ? {
+                setup: async (agentCtx) => {
+                  const presets = ctx.get('agentPresets')
+                  if (presets && typeof presets.mount === 'function') {
+                    await presets.mount(agentCtx, conv.presetId)
+                  }
+                },
               }
-            },
-          }
-        : {}),
-    })
+            : {}),
+        })
+        break
+      } catch (err) {
+        if (!/already exists/i.test(String(err?.message ?? err)) || ++attempts > 3) throw err
+        sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
+        ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" collided, retrying with ${sessionId}`)
+      }
+    }
     const entry = { agent: handle.agent, sessionId }
     afterSession(conv.id, entry)
     return entry
@@ -428,6 +440,20 @@ export function apply(ctx) {
     }
   }
 
+  /** 列出可用技能（skills），供前端 / 菜单的“技能”分组。来自 ctx.skills（含 project/.agents/skills 等目录）。 */
+  async function listSkills() {
+    const sk = ctx.get('skills')
+    if (!sk || typeof sk.list !== 'function') return []
+    try {
+      const list = (await sk.list({})) || []
+      return list
+        .map((s) => ({ name: String(s.name ?? ''), description: typeof s.description === 'string' ? s.description : '' }))
+        .filter((s) => s.name)
+    } catch {
+      return []
+    }
+  }
+
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
   function defaultConfig() {
     return {
@@ -457,23 +483,8 @@ export function apply(ctx) {
         } catch { /* 单个 provider 失败不阻断 */ }
       }
     }
-    // DeepSeek 官方 catalog 只内置 v4 三款；OpenAI 兼容命名（deepseek-v4/chat/reasoner）
-    // 同为 DeepSeek API 可路由的模型。把这两组并集加入，让模型下拉可选更全
-    //（其余 provider 仍走各自 listModels，天然多厂商）。
-    if (!providers.length || providers.some((p) => p.id === 'deepseek-official')) {
-      const extra = [
-        { provider: 'deepseek-official', id: 'deepseek-v4', name: 'DeepSeek-V4' },
-        { provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek-Chat' },
-        { provider: 'deepseek-official', id: 'deepseek-reasoner', name: 'DeepSeek-Reasoner' },
-      ]
-      const known = new Set(models.map((m) => `${m.provider}:${m.id}`))
-      for (const e of extra) {
-        if (!known.has(`${e.provider}:${e.id}`)) {
-          models.push(e)
-          known.add(`${e.provider}:${e.id}`)
-        }
-      }
-    }
+    // 模型列表以各 provider 官方 catalog 为准（DeepSeek 官方返回即 v4 三款），
+    // 不做额外扩充——与官方 web 的模型下拉保持一致（其余 provider 走各自 listModels）。
     // 兜底：若 catalog 完全拿不到，给 DeepSeek 官方已知模型。
     if (!models.length) {
       models = [
@@ -526,6 +537,7 @@ export function apply(ctx) {
     createWorkspace,
     listDirectory,
     listCommands,
+    listSkills,
     sessionPermission,
     setPermission,
   })

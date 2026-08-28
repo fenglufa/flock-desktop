@@ -16,6 +16,8 @@ import {
   fetchPresets,
   fetchWorkspaces,
   fetchCommands,
+  fetchSkills,
+  type SkillInfo,
   fetchDir,
   selectSessionModel,
   setSessionPermission,
@@ -55,9 +57,9 @@ const workspacesList = ref<AgentWorkspaceInfo[]>([]);
 const homeWorkspace = ref("");
 const homePermission = ref("workspace-write");
 const presets: Record<string, string> = {
-  "workspace-write": "Workspace Write",
-  "read-only": "Read Only",
-  "danger-full-access": "Full Access",
+  "workspace-write": "默认权限",
+  "read-only": "允许只读",
+  "danger-full-access": "完全允许",
 };
 const rLabel: Record<string, string> = {
   off: "Off",
@@ -109,6 +111,8 @@ async function setConvPermission(preset: string) {
 const commandOpen = ref(false);
 const commandItems = ref<FlockCommand[]>([]);
 const commandFiltered = ref<FlockCommand[]>([]);
+const skillItems = ref<SkillInfo[]>([]);
+const skillFiltered = ref<SkillInfo[]>([]);
 
 /** 确保已有一个会话可依附（空态首次输入 @/ 时创建默认会话，对齐官方空态=真会话）。 */
 async function ensureConversationReady() {
@@ -129,7 +133,7 @@ async function openCommandMenu(filter: string) {
   await ensureConversationReady();
   if (!activeConvId.value) return;
   // 命令集小，首次拉取后缓存
-  let items = commandItems.value;
+  let items: FlockCommand[] = commandItems.value;
   if (!items.length) {
     try {
       const r = await fetchCommands(activeConvId.value);
@@ -140,14 +144,35 @@ async function openCommandMenu(filter: string) {
       return;
     }
   }
-  // 过滤
+  // 技能：同一弹层列出；首次拉取后缓存
+  let skills: SkillInfo[] = skillItems.value;
+  if (!skills.length) {
+    try {
+      const r = await fetchSkills();
+      skills = r.skills ?? [];
+      skillItems.value = skills;
+    } catch (e) {
+      console.error("fetch skills failed:", e);
+      skills = [];
+    }
+  }
   const kw = filter.slice(1).toLowerCase().trim();
   commandFiltered.value = items.filter((c) => !kw || c.name.toLowerCase().includes(kw));
-  commandOpen.value = commandFiltered.value.length > 0;
+  skillFiltered.value = skills.filter((c) => !kw || c.name.toLowerCase().includes(kw));
+  commandOpen.value = commandFiltered.value.length > 0 || skillFiltered.value.length > 0;
+}
+
+function pickSkill(sk: SkillInfo) {
+  const name = sk.name || sk.id;
+  setActiveInput(`/${name} `);
+  refChips.value.push({ kind: "skill", label: `/${name}` });
+  commandOpen.value = false;
+  atOpen.value = false;
 }
 
 function pickCommand(cmd: FlockCommand) {
   setActiveInput(`/${cmd.name} `);
+  refChips.value.push({ kind: "command", label: `/${cmd.name}` });
   commandOpen.value = false;
   atOpen.value = false;
 }
@@ -196,11 +221,20 @@ async function openAtMenu(filter: string) {
 }
 
 function pickAt(c: AtCandidate) {
-  if (c.kind === "session") setActiveInput(`@${c.label}`);
-  else setActiveInput(`@${c.label}`);
+  setActiveInput(`@${c.label} `);
+  refChips.value.push({ kind: c.kind, label: `@${c.label}` });
   atOpen.value = false;
   commandOpen.value = false;
 }
+
+/** 已选引用（@文件/会话、/命令/技能）以蓝色 chip 展示在输入框上方，近似官方 token。 */
+const refChips = ref<{ kind: string; label: string }[]>([]);
+function removeRefChip(i: number) {
+  refChips.value.splice(i, 1);
+}
+/** @ 候选分组：文件/文件夹 在上，会话 在下。 */
+const atFileFiltered = computed(() => atFiltered.value.filter((c) => c.kind !== "session"));
+const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind === "session"));
 
 function onComposerInput() {
   inputSrc.value = "composer";
@@ -650,25 +684,59 @@ watch(
             <div class="greet">{{ greeting() }}</div>
             <div class="box">
               <button class="proj-btn" type="button" @click="pickProjectDir">
-                📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择项目 ▾" }}
+                📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @input="onHomeInput" @keydown.enter.prevent="startInbox()"></textarea>
+              <div v-if="refChips.length" class="ref-chips">
+                <span v-for="(r, i) in refChips" :key="i" class="ref-chip">
+                  <span class="ref-dot">{{ r.kind === "command" ? "/" : "@" }}</span>{{ r.label.replace(/^[@/]/, "") }}
+                  <button type="button" class="ref-del" @click="removeRefChip(i)">×</button>
+                </span>
+              </div>
               <div v-if="commandOpen || atOpen" class="home-menu">
+                <template v-if="commandOpen && commandFiltered.length">
+                  <div class="menu-group-title">命令</div>
+                  <button
+                    v-for="c in commandFiltered"
+                    :key="'c' + c.name"
+                    type="button"
+                    class="cmd-item"
+                    @mousedown.prevent="pickCommand(c)"
+                  >
+                    <span class="cmd-name">/{{ c.name }}</span>
+                    <span class="cmd-desc">{{ c.description }}</span>
+                  </button>
+                </template>
+                <template v-if="commandOpen && skillFiltered.length">
+                  <div class="menu-group-title">技能</div>
+                  <button
+                    v-for="s in skillFiltered"
+                    :key="'skh' + (s.name || s.id)"
+                    type="button"
+                    class="cmd-item"
+                    @mousedown.prevent="pickSkill(s)"
+                  >
+                    <span class="cmd-name">/{{ s.name || s.id }}</span>
+                    <span class="cmd-desc">{{ s.description }}</span>
+                  </button>
+                </template>
+                <div v-if="atOpen && atFileFiltered.length" class="menu-group-title">文件</div>
                 <button
-                  v-for="c in commandFiltered"
-                  v-show="commandOpen"
-                  :key="'c' + c.name"
+                  v-for="c in atFileFiltered"
+                  v-show="atOpen"
+                  :key="'af' + c.label"
                   type="button"
                   class="cmd-item"
-                  @mousedown.prevent="pickCommand(c)"
+                  @mousedown.prevent="pickAt(c)"
                 >
-                  <span class="cmd-name">/{{ c.name }}</span>
-                  <span class="cmd-desc">{{ c.description }}</span>
+                  <span class="cmd-name">@{{ c.label }}</span>
+                  <span class="cmd-desc">{{ c.sub }}</span>
                 </button>
+                <div v-if="atOpen && atSessionFiltered.length" class="menu-group-title">会话</div>
                 <button
-                  v-for="c in atFiltered"
+                  v-for="c in atSessionFiltered"
                   v-show="atOpen"
-                  :key="'a' + c.kind + c.label"
+                  :key="'as' + c.label"
                   type="button"
                   class="cmd-item"
                   @mousedown.prevent="pickAt(c)"
@@ -773,22 +841,56 @@ watch(
         class="composer"
       >
         <div class="box">
+          <div v-if="refChips.length" class="ref-chips">
+            <span v-for="(r, i) in refChips" :key="i" class="ref-chip">
+              <span class="ref-dot">{{ r.kind === "command" ? "/" : "@" }}</span>{{ r.label.replace(/^[@/]/, "") }}
+              <button type="button" class="ref-del" @click="removeRefChip(i)">×</button>
+            </span>
+          </div>
           <div v-if="commandOpen" class="cmd-menu">
-            <button
-              v-for="c in commandFiltered"
-              :key="c.name"
-              type="button"
-              class="cmd-item"
-              @mousedown.prevent="pickCommand(c)"
-            >
-              <span class="cmd-name">/{{ c.name }}</span>
-              <span class="cmd-desc">{{ c.description }}</span>
-            </button>
+            <template v-if="commandFiltered.length">
+              <div class="menu-group-title">命令</div>
+              <button
+                v-for="c in commandFiltered"
+                :key="'cm' + c.name"
+                type="button"
+                class="cmd-item"
+                @mousedown.prevent="pickCommand(c)"
+              >
+                <span class="cmd-name">/{{ c.name }}</span>
+                <span class="cmd-desc">{{ c.description }}</span>
+              </button>
+            </template>
+            <template v-if="skillFiltered.length">
+              <div class="menu-group-title">技能</div>
+              <button
+                v-for="s in skillFiltered"
+                :key="'sk' + (s.name || s.id)"
+                type="button"
+                class="cmd-item"
+                @mousedown.prevent="pickSkill(s)"
+              >
+                <span class="cmd-name">/{{ s.name || s.id }}</span>
+                <span class="cmd-desc">{{ s.description }}</span>
+              </button>
+            </template>
           </div>
           <div v-else-if="atOpen" class="cmd-menu">
+            <div v-if="atFileFiltered.length" class="menu-group-title">文件</div>
             <button
-              v-for="c in atFiltered"
-              :key="c.kind + c.label"
+              v-for="c in atFileFiltered"
+              :key="'af' + c.label"
+              type="button"
+              class="cmd-item"
+              @mousedown.prevent="pickAt(c)"
+            >
+              <span class="cmd-name">@{{ c.label }}</span>
+              <span class="cmd-desc">{{ c.sub }}</span>
+            </button>
+            <div v-if="atSessionFiltered.length" class="menu-group-title">会话</div>
+            <button
+              v-for="c in atSessionFiltered"
+              :key="'as' + c.label"
               type="button"
               class="cmd-item"
               @mousedown.prevent="pickAt(c)"
@@ -1001,6 +1103,7 @@ watch(
 .ga .pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 
 .composer { border-top: 1px solid var(--border); padding: 12px 18px 16px; }
+.composer .box { width: 100%; box-sizing: border-box; }
 .tools { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .tchip { font-size: 12px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); }
 .row { display: flex; gap: 10px; align-items: flex-end; }
@@ -1009,11 +1112,21 @@ watch(
 .home-menu { position: absolute; bottom: calc(100% + 6px); left: 12px; right: 12px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; z-index: 20; }
 .cmd-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 7px 10px; cursor: pointer; color: var(--text); }
 .cmd-item:hover { background: var(--soft); }
+.menu-group-title { font-size: 11px; color: var(--dim); font-weight: 600; padding: 6px 10px 2px; }
+.ref-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px 6px; }
+.ref-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: rgba(108, 140, 255, 0.15); color: #9db4ff;
+  border: 1px solid rgba(108, 140, 255, 0.4); border-radius: 99px;
+  padding: 3px 9px; font-size: 12px;
+}
+.ref-chip .ref-dot { color: #6c8cff; font-weight: 700; }
+.ref-chip .ref-del { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 0 0 4px; line-height: 1; }
 .cmd-name { color: var(--accent); font-weight: 600; font-size: 13px; }
 .cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
-/* composer 的输入框用 .box 包裹后，内部 textarea 与空态 home-ta 一致：无边框透明 */
-.composer .box .cta { border: 0; background: transparent; }
+/* composer 的输入框用 .box 包裹后，内部 textarea 与空态 home-ta 一致：无边框透明、撑满宽度 */
+.composer .box .cta { border: 0; background: transparent; width: 100%; box-sizing: border-box; }
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
