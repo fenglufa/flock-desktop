@@ -168,6 +168,8 @@ function pickSkill(sk: SkillInfo) {
   refChips.value.push({ kind: "skill", label: `/${name}` });
   commandOpen.value = false;
   atOpen.value = false;
+  rebuildComposerHtml();
+  rebuildHomeHtml();
 }
 
 function pickCommand(cmd: FlockCommand) {
@@ -175,6 +177,8 @@ function pickCommand(cmd: FlockCommand) {
   refChips.value.push({ kind: "command", label: `/${cmd.name}` });
   commandOpen.value = false;
   atOpen.value = false;
+  rebuildComposerHtml();
+  rebuildHomeHtml();
 }
 
 // @：光标/输入以 @ 开头 → 列出会话 + 当前工作目录下的文件/文件夹，选中插入
@@ -225,6 +229,8 @@ function pickAt(c: AtCandidate) {
   refChips.value.push({ kind: c.kind, label: `@${c.label}` });
   atOpen.value = false;
   commandOpen.value = false;
+  rebuildComposerHtml();
+  rebuildHomeHtml();
 }
 
 /** 已选引用（@文件/会话、/命令/技能）：在输入框内联渲染为蓝色 token。 */
