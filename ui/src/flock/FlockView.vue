@@ -6,6 +6,7 @@ import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
 import {
   listConversations,
   createConversation,
+  renameConversation,
   listMessages,
   sendMessageStreaming,
   fetchConfig,
@@ -383,6 +384,20 @@ async function sendInboxText(content: string) {
     }
     // 会话态模型/权限刷新到底部栏（含刚应用的值）。
     void loadConvMeta(conv.id);
+
+    // 首条消息后把默认标题替换为消息前缀（避免列表一直显示“新会话”）。
+    if (!conv.title || conv.title === "新会话") {
+      const t = content.trim().slice(0, 16);
+      if (t) {
+        try {
+          await renameConversation(conv.id, t);
+          conv.title = t;
+          sessionTitle.value = t;
+        } catch (e) {
+          console.error("rename conversation failed:", e);
+        }
+      }
+    }
 
     // 本地立即显示 user 消息
     msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });

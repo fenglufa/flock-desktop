@@ -64,6 +64,16 @@ export function createConversation(body?: {
   });
 }
 
+export function renameConversation(
+  conversationId: string,
+  title: string,
+): Promise<{ ok: boolean; conversationId: string; title: string }> {
+  return json(`/flock/v1/conversations/${conversationId}/rename`, {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
 export function listMessages(
   conversationId: string,
 ): Promise<{ ok: boolean; conversationId: string; messages: FlockMessage[] }> {

@@ -162,6 +162,28 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'rename') {
+    const id = rest[1]
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req)
+      const title = String(body.title ?? '').trim().slice(0, 80)
+      if (title) {
+        store.renameConversation(id, title)
+        writeJson(res, 200, { ok: true, conversationId: id, title })
+      } else {
+        writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'title required' } })
+      }
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'messages') {
     const id = rest[1]
     const conv = store.getConversation(id)
@@ -331,6 +353,7 @@ export function apply(ctx) {
     setConversationSessionId: (id, dshSessionId) =>
       store.setConversationSessionId(id, dshSessionId),
     setConversationStatus: (id, status) => store.setConversationStatus(id, status),
+    renameConversation: (id, title) => store.renameConversation(id, title),
   }
   ctx.provide('flockStore', flockStore)
 

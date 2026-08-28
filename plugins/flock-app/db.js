@@ -115,6 +115,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
         .run(status, now(), id)
     },
 
+    /** 重命名会话（发送首条后将默认标题换成消息前缀）。 */
+    renameConversation(id, title) {
+      db.prepare('UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?')
+        .run(title, now(), id)
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
