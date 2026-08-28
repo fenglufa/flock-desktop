@@ -179,6 +179,27 @@ function closeCommandMenu() {
   atOpen.value = false;
 }
 
+// ＋号：附加文件（最小版：选文件 → 把文件名附加到输入，随消息发送；完整上传后续）
+const fileInput = ref<HTMLInputElement | null>(null);
+const attachments = ref<{ name: string }[]>([]);
+
+function openFilePicker() {
+  fileInput.value?.click();
+}
+
+function onPickFile(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const files = input.files;
+  if (files && files.length) {
+    for (const f of files) attachments.value.push({ name: f.name });
+  }
+  input.value = "";
+}
+
+function removeAttachment(i: number) {
+  attachments.value.splice(i, 1);
+}
+
 const current = computed(() => {
   const v = views[mode.value];
   if (mode.value !== "inbox") return v;
@@ -351,7 +372,12 @@ function sendMessage() {
   const t = composerInput.value.trim();
   if (!t) return;
   composerInput.value = "";
-  if (mode.value === "inbox") void sendInboxText(t);
+  // 带附件名随消息发送（最小支持；完整上传后续）
+  const attachText = attachments.value.length
+    ? `\n\n[附件: ${attachments.value.map((a) => a.name).join(", ")}]`
+    : "";
+  attachments.value = [];
+  if (mode.value === "inbox") void sendInboxText(t + attachText);
   // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
 }
 
@@ -685,6 +711,14 @@ watch(
               @keydown.enter.prevent="sendMessage"
             ></textarea>
             <button class="go" type="button" @click="sendMessage">发送</button>
+            <button class="plus" type="button" title="附加文件" @click="openFilePicker">＋</button>
+            <input ref="fileInput" type="file" class="file-input" multiple @change="onPickFile" />
+            <div v-if="attachments.length" class="attach-row">
+              <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
+                📎 {{ a.name }}
+                <button type="button" @click="removeAttachment(i)">×</button>
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -838,6 +872,11 @@ watch(
 .cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+.plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
+.file-input { display: none; }
+.attach-row { position: absolute; bottom: calc(100% + 6px); left: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.attach-chip { font-size: 12px; padding: 4px 8px; border-radius: 99px; background: var(--soft); color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+.attach-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }
