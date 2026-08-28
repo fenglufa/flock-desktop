@@ -266,6 +266,7 @@ async function handleV1(ctx, store, req, res) {
         try {
           await rt.stream(id, content, {
             delta: (text) => sse({ type: 'delta', conversationId: id, text }),
+            meta: (proc) => sse({ type: 'proc', conversationId: id, proc }),
             end: () => done(),
             error: (e) => done(e),
           })

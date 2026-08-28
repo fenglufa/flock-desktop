@@ -24,10 +24,18 @@ export interface FlockMessage {
   createdAt: number;
 }
 
+/** 过程步骤事件（Agent“干活”），供前端步骤条渲染。 */
+export type ProcEvent =
+  | { type: "tool/call"; step?: number; name?: string; callId?: string; status: "running" }
+  | { type: "tool/result"; callId?: string; step?: number; status: "done"; ok?: boolean }
+  | { type: "step/start"; step?: number; turn?: number }
+  | { type: "request/context"; step?: number; hasContent?: boolean; bytes?: number };
+
 /** SSE 事件帧（后端 /flock/v1 SSE 契约）。 */
 export type StreamEvent =
   | { type: "message_start"; conversationId: string; userMessageId: string }
   | { type: "delta"; conversationId: string; text: string }
+  | { type: "proc"; conversationId: string; proc: ProcEvent }
   | { type: "message_end"; conversationId: string }
   | { type: "run_status"; conversationId: string; status: "idle" | "running" | "error" }
   | { type: "error"; message: string; conversationId?: string };

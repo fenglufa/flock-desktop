@@ -46,6 +46,20 @@ const activeConvId = ref<string | null>(null);
 const msgs = ref<FlockMessage[]>([]);
 const streaming = ref(false);
 const streamingText = ref("");
+// —— Agent 过程步骤条：等待期间展示「在干活」（bash · read · think · 注入上下文…）——
+const procSteps = ref<{ key: string; label: string; state: "run" | "done" }[]>([]);
+function applyProc(p: { type: string; name?: string; callId?: string; step?: number; turn?: number; hasContent?: boolean; bytes?: number }) {
+  if (p.type === "tool/call") {
+    const raw = p.name || "tool";
+    const label = raw.replace(/^dsh-tool-/, "").replace(/^dsh-/, "");
+    procSteps.value.push({ key: p.callId || `t${Date.now()}`, label, state: "run" });
+  } else if (p.type === "tool/result" && p.callId) {
+    const c = procSteps.value.find((s) => s.key === p.callId);
+    if (c) c.state = "done";
+  } else if (p.type === "request/context") {
+    procSteps.value.push({ key: `ctx${Date.now()}`, label: "注入上下文", state: "done" });
+  }
+}
 
 // B2：模型 / 推理 / 权限（空态所选 = 将创建会话的配置）
 const cfg = ref<FlockConfig | null>(null);
@@ -526,8 +540,13 @@ async function sendInboxText(content: string) {
     msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
     streaming.value = true;
     streamingText.value = "";
+    procSteps.value = [];
     const lastConv = conv;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
+      if (ev.type === "proc") {
+        applyProc(ev.proc);
+        return;
+      }
       if (ev.type === "delta") {
         streamingText.value += ev.text;
       } else if (ev.type === "message_end") {
@@ -878,6 +897,13 @@ watch(
 
         <!-- 对话视图（消息时间线） -->
         <div v-else class="chat" ref="chatEl">
+          <!-- Agent 过程步骤条：等待期间展示「在干活」（bash · read · think · 注入上下文…） -->
+          <div v-if="procSteps.length" class="proc-bar">
+            <span v-for="(s, i) in procSteps" :key="i" class="proc-chip" :class="s.state">
+              <span v-if="s.state === 'run'" class="proc-spin"></span>
+              {{ s.label }}
+            </span>
+          </div>
           <!-- inbox：真实后端消息 + 流式增量 -->
           <template v-if="mode === 'inbox'">
             <div
@@ -1141,6 +1167,12 @@ watch(
 .knowledge .k-title { color: var(--text); margin-bottom: 10px; }
 
 .chat { display: flex; flex-direction: column; }
+.proc-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.proc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 12px; color: var(--muted); border: 1px solid var(--border); background: var(--bg-elev); }
+.proc-chip.run { color: #9db4ff; border-color: rgba(108,140,255,.5); background: rgba(108,140,255,.12); }
+.proc-chip.done { color: var(--green); }
+.proc-spin { width: 10px; height: 10px; border: 2px solid rgba(108,140,255,.4); border-top-color: #6c8cff; border-radius: 50%; animation: procSpin .8s linear infinite; }
+@keyframes procSpin { to { transform: rotate(360deg); } }
 .msg { display: flex; gap: 12px; margin-bottom: 16px; max-width: 78%; }
 .msg.human { margin-left: auto; flex-direction: row-reverse; }
 .msg .ma { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }

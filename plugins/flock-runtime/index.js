@@ -202,6 +202,26 @@ export function apply(ctx) {
         }
         return
       }
+      // —— 过程事件透传：把 Agent 的“干活”步骤（工具调用/上下文注入/步骤边界）推给调用方，
+      //    供前端实时渲染步骤条（bash · read · think · 上下文注入…），等待期间也能直观看到进展。——
+      if (event.type === 'tool/call') {
+        run?.meta?.({ type: 'tool/call', name: event.data?.name, callId: event.data?.callId, step: event.data?.step, status: 'running' })
+        return
+      }
+      if (event.type === 'tool/result') {
+        run?.meta?.({ type: 'tool/result', callId: event.data?.callId, step: event.data?.step, status: 'done', ok: !event.data?.error })
+        return
+      }
+      if (event.type === 'step/start') {
+        run?.meta?.({ type: 'step/start', step: event.data?.step, turn: event.data?.turn })
+        return
+      }
+      if (event.type === 'request/context') {
+        // 上下文注入：只透传轻量摘要，避免大 payload。
+        const d = event.data || {}
+        run?.meta?.({ type: 'request/context', step: d.step, hasContent: !!(d.content && d.content.length), bytes: typeof d.content?.length === 'number' ? d.content.length : 0 })
+        return
+      }
       if (event.type === 'assistant/error') {
         endError(conversationId, event.data?.error ?? new Error('assistant error'))
         return
