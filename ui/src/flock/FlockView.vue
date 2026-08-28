@@ -151,7 +151,7 @@ async function openCommandMenu(filter: string) {
 }
 
 function pickCommand(cmd: FlockCommand) {
-  composerInput.value = `/${cmd.name} `;
+  setActiveInput(`/${cmd.name} `);
   commandOpen.value = false;
   atOpen.value = false;
 }
@@ -172,13 +172,32 @@ async function openAtMenu(filter: string) {
 }
 
 function pickAt(c: Conversation) {
-  composerInput.value = `@${c.title || "会话"}`;
+  setActiveInput(`@${c.title || "会话"}`);
   atOpen.value = false;
   commandOpen.value = false;
 }
 
 function onComposerInput() {
-  const t = composerInput.value;
+  inputSrc.value = "composer";
+  detectInput(composerInput.value);
+}
+
+function onHomeInput() {
+  inputSrc.value = "home";
+  detectInput(homeInput.value);
+}
+
+/** 当前正在检测 @/ 的输入源（空态首页 home 或底部 composer）。 */
+const inputSrc = ref<"home" | "composer">("composer");
+
+/** 把文本写入当前输入框。 */
+function setActiveInput(v: string) {
+  if (inputSrc.value === "home") homeInput.value = v;
+  else composerInput.value = v;
+}
+
+/** 检测当前输入是否以 @ 或 / 开头，打开对应菜单。 */
+function detectInput(t: string) {
   if (t.startsWith("/")) {
     atOpen.value = false;
     void openCommandMenu(t);
@@ -589,7 +608,31 @@ watch(
               <button class="proj-btn" type="button" @click="pickProjectDir">
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择项目 ▾" }}
               </button>
-              <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
+              <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @input="onHomeInput" @keydown.enter.prevent="startInbox()"></textarea>
+              <div v-if="commandOpen || atOpen" class="home-menu">
+                <button
+                  v-for="c in commandFiltered"
+                  v-show="commandOpen"
+                  :key="'c' + c.name"
+                  type="button"
+                  class="cmd-item"
+                  @mousedown.prevent="pickCommand(c)"
+                >
+                  <span class="cmd-name">/{{ c.name }}</span>
+                  <span class="cmd-desc">{{ c.description }}</span>
+                </button>
+                <button
+                  v-for="c in atFiltered"
+                  v-show="atOpen"
+                  :key="'a' + c.id"
+                  type="button"
+                  class="cmd-item"
+                  @mousedown.prevent="pickAt(c)"
+                >
+                  <span class="cmd-name">@{{ c.title || "会话" }}</span>
+                  <span class="cmd-desc">{{ c.id.slice(0, 8) }}</span>
+                </button>
+              </div>
               <div class="box-bar">
                 <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
                 <select v-model="homePreset" class="mini-select" title="模式">
@@ -841,7 +884,7 @@ watch(
 .home { height: 100%; display: flex; align-items: center; justify-content: center; }
 .home-inner { width: min(720px, 100%); text-align: center; padding-bottom: 40px; }
 .greet { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 28px; }
-.box { text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.box { position: relative; text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
 .proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; }
 .proj-btn { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 0; cursor: pointer; }
 .proj-btn:hover { color: var(--text); }
@@ -907,6 +950,7 @@ watch(
 .row { display: flex; gap: 10px; align-items: flex-end; }
 .composer-wrap { flex: 1; position: relative; display: flex; gap: 10px; align-items: flex-end; }
 .cmd-menu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; z-index: 20; }
+.home-menu { position: absolute; bottom: calc(100% + 6px); left: 12px; right: 12px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; z-index: 20; }
 .cmd-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 7px 10px; cursor: pointer; color: var(--text); }
 .cmd-item:hover { background: var(--soft); }
 .cmd-name { color: var(--accent); font-weight: 600; font-size: 13px; }
