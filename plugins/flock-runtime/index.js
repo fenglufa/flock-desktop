@@ -140,8 +140,10 @@ export function apply(ctx) {
 
   // 结束当前 run 并让其进入完成态。
   function endOk(conversationId) {
-    flushAssistant(conversationId)
     const run = activeRun.get(conversationId)
+    // turn/end 兜底：若整个 run 从未经 assistant/message 落库（如非流式/无 message 事件），
+    // 但累积了文本，才在此补落一条，避免与 assistant/message 重复。
+    if (run && !run.committed) flushAssistant(conversationId)
     if (run) {
       activeRun.delete(conversationId)
       run.end()
@@ -166,7 +168,7 @@ export function apply(ctx) {
       const run = activeRun.get(conversationId)
       if (run) {
         if (run.buf === undefined) run.buf = ''
-        if (!run.flushed) run.flushed = false
+        if (run.committed === undefined) run.committed = false
       }
 
       if (event.type === 'assistant/chunk') {
@@ -181,8 +183,8 @@ export function apply(ctx) {
           if (r && (r.kind === 'error' || (r.failure || r.error))) {
             endError(conversationId, r.error ?? r.failure ?? new Error('run failed'))
           } else {
-            flushAssistant(conversationId)
-            if (run) run.delta('') // 收尾（可选）
+            // 正常 run 结束：不在此落库（权威落库在 assistant/message；无则 turn/end 兜底一次），仅收尾。
+            if (run) run.delta('')
           }
         }
         return
@@ -192,7 +194,10 @@ export function apply(ctx) {
         const content = am ? textOf(am.content) : ''
         if (content) {
           ctx.flockStore.addMessage(conversationId, { role: 'assistant', content })
-          if (run) run.buf = '' // 以完整消息为准
+          if (run) {
+            run.buf = '' // 以完整消息为准
+            run.committed = true // 标记已落库，turn/end 不再兜底补落
+          }
           ctx.flockStore.setConversationStatus(conversationId, 'idle')
         }
         return

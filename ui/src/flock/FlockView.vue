@@ -370,6 +370,7 @@ const current = computed(() => {
     title: c.title || "新会话",
     sub: c.status === "error" ? "运行失败" : c.status === "running" ? "运行中…" : c.dshSessionId ? "对话" : "新会话",
     time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+    convId: c.id,
     status: c.status === "error" ? "fail" : c.status === "running" ? "wait" : undefined,
     active: c.id === activeConvId.value,
   }));
@@ -443,7 +444,10 @@ async function openConv(conv: Conversation) {
 }
 
 async function openExistingInbox(item: ListItem) {
-  const conv = conversations.value.find((c) => (c.title || "新会话") === item.title);
+  // 优先按 conversation id 精确定位（同名标题不再命中第一个）
+  const conv = item.convId
+    ? conversations.value.find((c) => c.id === item.convId)
+    : conversations.value.find((c) => (c.title || "新会话") === item.title);
   if (conv) await openConv(conv);
 }
 
@@ -540,6 +544,9 @@ async function sendInboxText(content: string) {
 function startInbox(text?: string) {
   const q = text || homeInput.value.trim() || "你好";
   homeInput.value = "";
+  refChips.value = [];
+  homeHtml.value = "";
+  if (editorEls.home) editorEls.home.innerHTML = "";
   void sendInboxText(q);
 }
 
@@ -547,6 +554,9 @@ function sendMessage() {
   const t = composerInput.value.trim();
   if (!t) return;
   composerInput.value = "";
+  refChips.value = [];
+  composerHtml.value = "";
+  if (editorEls.composer) editorEls.composer.innerHTML = "";
   // 带附件名随消息发送（最小支持；完整上传后续）
   const attachText = attachments.value.length
     ? `\n\n[附件: ${attachments.value.map((a) => a.name).join(", ")}]`

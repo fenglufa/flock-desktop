@@ -12,6 +12,8 @@ export interface ListItem {
   task?: string;
   taskLabel?: string;
   active?: boolean;
+  /** conversation id（inbox 会话列表项），用于同名标题也能精确定位打开对应会话。 */
+  convId?: string;
 }
 
 export interface ViewConfig {
