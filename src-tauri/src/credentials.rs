@@ -83,6 +83,29 @@ pub fn save_api_key(key: &str) -> Result<(), String> {
 
 /// On startup, repopulate the process-env mirror from the credential store so a
 /// relaunch (where set_var is fresh) still reaches the dsh child.
+/// Persist the key into dsh's own credentials file (`$DSH_HOME/.credentials.yaml`),
+/// so a relaunch where keyring read-back may be unreliable (locked keychain /
+/// non-interactive session) still sees the key via `dsh_configured_key_exists`.
+/// Writes the dsh refs format:
+///   version: 1
+///   refs:
+///     DEEPSEEK_API_KEY: <key>
+pub fn persist_dsh_credentials(path: &std::path::Path, key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create dsh home for credentials: {e}"))?;
+    }
+    let body = format!("version: 1\nrefs:\n  DEEPSEEK_API_KEY: {key}\n");
+    let tmp = path.with_extension("yaml.tmp");
+    std::fs::write(&tmp, body)
+        .map_err(|e| format!("failed to write dsh credentials: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("failed to persist dsh credentials: {e}"))
+}
+
 pub fn restore_env_from_keyring() {
     if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_API_KEY) {
         if let Ok(key) = entry.get_password() {

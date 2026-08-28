@@ -37,8 +37,15 @@ pub fn retry_start(state: State<'_, AppState>) -> Result<(), String> {
 
 /// Save the API key and (re)start the runtime.
 #[tauri::command]
-pub fn set_api_key(state: State<'_, AppState>, key: String) -> Result<(), String> {
+pub fn set_api_key(
+    state: State<'_, AppState>,
+    paths: State<'_, AppPaths>,
+    key: String,
+) -> Result<(), String> {
     credentials::save_api_key(&key)?;
+    // 同时把 key 持久化到 dsh 的 .credentials.yaml，避免重启用 keyring 读回不可靠时
+    // 仍被要求重新输入（dsh_configured_key_exists 可从该文件判断已有 key）。
+    let _ = credentials::persist_dsh_credentials(&paths.credentials_yaml, &key);
     match with_supervisor(&state, |sup| {
         sup.retry();
     }) {
