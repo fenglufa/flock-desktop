@@ -269,16 +269,11 @@ function rebuildHomeHtml() {
   setTimeout(() => placeCaretAfterToken(el), 0);
 }
 const editorEls: Record<string, HTMLElement | null> = { composer: null, home: null };
-/** 把光标定位到刚插入的引用 token(@/文件 等)之后；无 token 则放到末尾。 */
+/** 把光标定位到输入内容末尾（token 连同其后的空格之后），使“@文件 ”与其后光标立即可见。 */
 function placeCaretAfterToken(el: HTMLElement) {
-  const toks = el.querySelectorAll(".tok");
   const range = document.createRange();
-  if (toks.length) {
-    range.setStartAfter(toks[toks.length - 1] as Node);
-  } else {
-    range.selectNodeContents(el);
-    range.collapse(false);
-  }
+  range.selectNodeContents(el);
+  range.collapse(false); // 光标到末尾（token + 其后空格之后）
   const sel = getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
