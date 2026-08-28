@@ -50,7 +50,6 @@ const presetsList = ref<AgentPresetInfo[]>([]);
 const homePreset = ref("");
 const workspacesList = ref<AgentWorkspaceInfo[]>([]);
 const homeWorkspace = ref("");
-const homeWorkspaceInput = ref("");
 const homePermission = ref("workspace-write");
 const presets: Record<string, string> = {
   "workspace-write": "Workspace Write",
@@ -543,17 +542,10 @@ watch(
           <div class="home-inner">
             <div class="greet">{{ greeting() }}</div>
             <div class="box">
-              <div class="proj">
-                <select v-model="homeWorkspace" class="ws-select" title="选择项目/工作空间">
-                  <option value="">选择项目 ▾</option>
-                  <option v-for="w in workspacesList" :key="w.id" :value="w.path">{{ w.title }}</option>
-                </select>
-                <input v-model="homeWorkspaceInput" class="ws-input" placeholder="或输入目录路径"
-                  @change="homeWorkspace = homeWorkspaceInput.trim() || homeWorkspace" />
-              </div>
+              <div class="proj">📁 选择项目 ▾</div>
               <textarea v-model="homeInput" class="home-ta" placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" @keydown.enter.prevent="startInbox()"></textarea>
               <div class="box-bar">
-                <span class="mini">＋</span>
+                <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
                 <select v-model="homePreset" class="mini-select" title="模式">
                   <option v-for="p in presetsList" :key="p.id" :value="p.id">{{ p.name }}</option>
                 </select>
@@ -712,7 +704,6 @@ watch(
             ></textarea>
             <button class="go" type="button" @click="sendMessage">发送</button>
             <button class="plus" type="button" title="附加文件" @click="openFilePicker">＋</button>
-            <input ref="fileInput" type="file" class="file-input" multiple @change="onPickFile" />
             <div v-if="attachments.length" class="attach-row">
               <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
                 📎 {{ a.name }}
@@ -724,6 +715,9 @@ watch(
       </div>
     </main>
   </div>
+
+  <!-- 全局文件选择器（空态与 composer 共用） -->
+  <input ref="fileInput" type="file" class="file-input" multiple @change="onPickFile" />
 
   <div class="bar">
     <span class="ok">● DSH Runtime {{ runtime.phase === 'ready' ? '已连接' : '连接中' }}</span>
@@ -802,13 +796,12 @@ watch(
 .home-inner { width: min(720px, 100%); text-align: center; padding-bottom: 40px; }
 .greet { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 28px; }
 .box { text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 18px; padding: 8px 8px 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
-.proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; display: flex; gap: 6px; align-items: center; }
-.ws-select { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 12px; outline: 0; max-width: 180px; }
-.ws-input { flex: 1; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 12px; outline: 0; min-width: 0; }
+.proj { font-size: 13px; color: var(--muted); padding: 8px 12px 4px; }
 .home-ta { width: 100%; min-height: 72px; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; padding: 8px 12px; }
 .box-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
 .mini { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
-.mini-select { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 99px; padding: 4px 8px; font-size: 12px; outline: 0; max-width: 150px; }
+.plus-mini { line-height: 1; }
+.mini-select { border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 99px; padding: 5px 10px; font-size: 12px; outline: 0; max-width: 160px; }
 .send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; }
 .send-round.on { background: var(--accent); }
 .sugs { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
