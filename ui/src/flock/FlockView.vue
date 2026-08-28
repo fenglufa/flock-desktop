@@ -246,7 +246,9 @@ function escapeHtml(s: string): string {
 }
 /** 把纯文本里属于已选引用（refChips）的片段包成蓝色 token，其余原样。 */
 function renderRefs(plain: string): string {
-  let html = escapeHtml(plain);
+  // contenteditable 会把纯文本行内的普通空格折叠/隐藏，选中后空格不可见，直到再次聚焦才补显。
+  // 将普通空格转成 &nbsp;（显示为可见空格），纯文本仍为普通空格不影响发送。
+  let html = escapeHtml(plain).replace(/ /g, "&nbsp;");
   for (const r of refChips.value) {
     const esc = escapeHtml(r.label);
     const i = html.indexOf(esc);
