@@ -124,6 +124,21 @@ function stopApprovalPolling() {
     approvalPollTimer = null;
   }
 }
+/** 属于“当前活动会话”的未决审批（审批按会话隔离，避免 A 的审批串到 B）。 */
+const currentApprovals = computed(() =>
+  pendingApprovals.value.filter(a => !activeConvId.value || a.conversationId === activeConvId.value),
+);
+// 审批覆盖层延迟显示：给 Agent 当前回合的说明文字一个流式输出窗口，避免“还没看到说明就先弹审批”。
+const approvalVisible = ref(false);
+let approvalShowTimer: ReturnType<typeof setTimeout> | null = null;
+watch(currentApprovals, (list) => {
+  if (approvalShowTimer) { clearTimeout(approvalShowTimer); approvalShowTimer = null; }
+  if (list.length) {
+    approvalShowTimer = setTimeout(() => { approvalVisible.value = true; }, 1000);
+  } else {
+    approvalVisible.value = false;
+  }
+});
 async function handleApprovalDecision(d: PendingApproval, decision: "allow-once" | "reject") {
   try {
     await decideApproval(d.id, decision);
@@ -526,12 +541,16 @@ const current = computed(() => {
     })
     .map((c) => {
     const running = activeStreamConv.value === c.id;
+    const waiting = pendingApprovals.value.some(a => a.conversationId === c.id);
     const last = (c.lastMessage || "").replace(/\s+/g, " ").trim();
     return {
       kind: "flock",
       title: c.title || "新会话",
-      // 会话列表摘要 = 该会话最后一条消息（问题：之前写死“对话”）。
-      sub: c.status === "error" ? "运行失败" : last ? last.slice(0, 40) : "新会话",
+      // 会话列表摘要：运行/审批中给状态文字，否则显示最后一条消息。
+      sub: c.status === "error" ? "运行失败"
+        : waiting ? "等待权限审批"
+        : running ? "运行中…"
+        : last ? last.slice(0, 40) : "新会话",
       time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       convId: c.id,
       // 正在执行（无论当前是否在看它）→ run 绿色动效；错误 → fail；否则无状态点。
@@ -1360,9 +1379,9 @@ watch(
               <span v-else>↑</span>
             </button>
           </div>
-          <div v-if="pendingApprovals.length" class="approval-overlay" @click.stop>
+          <div v-if="approvalVisible && currentApprovals.length" class="approval-overlay" @click.stop>
             <div class="approval-overlay-title">⚠ 需要你的许可</div>
-            <div v-for="a in pendingApprovals" :key="a.id" class="approval-overlay-row">
+            <div v-for="a in currentApprovals" :key="a.id" class="approval-overlay-row">
               <div class="approval-overlay-desc">
                 <strong>{{ a.toolName }}</strong>
                 <span v-if="a.reason" class="approval-overlay-reason">{{ a.reason }}</span>

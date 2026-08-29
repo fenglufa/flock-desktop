@@ -267,6 +267,8 @@ export function apply(ctx) {
           reason: req.reason ?? '',
           callId: req.callId ?? null,
           agentId: (req.agent && req.agent.id) || null,
+          // 反查审批属于哪个 Flock 会话（agent id = DSH session id → bySession 映射）。
+          conversationId: (req.agent && bySession.get(req.agent.id)) || null,
         })
         req.signal?.addEventListener('abort', () => { clearTimeout(timer); finish('cancelled') })
       })
@@ -279,6 +281,7 @@ export function apply(ctx) {
   function listPendingApprovals() {
     return [...pendingApprovals.entries()].map(([id, p]) => ({
       id, toolName: p.toolName, reason: p.reason, callId: p.callId, agentId: p.agentId,
+      conversationId: p.conversationId,
     }))
   }
   /** 前端回传审批决定：allow-once | reject。 */

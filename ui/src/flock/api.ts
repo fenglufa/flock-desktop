@@ -273,6 +273,8 @@ export interface PendingApproval {
   reason?: string;
   callId?: string | null;
   agentId?: string | null;
+  /** 该审批所属的 Flock 会话 id（用于按会话展示，避免串扰）。 */
+  conversationId?: string | null;
 }
 
 export function fetchPendingApprovals(): Promise<{ ok: boolean; approvals: PendingApproval[] }> {
