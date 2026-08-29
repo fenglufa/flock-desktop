@@ -516,8 +516,15 @@ const editorEls: Record<string, HTMLElement | null> = { composer: null, home: nu
 /** 把光标定位到输入内容末尾（token 连同其后的空格之后），使“@文件 ”与其后光标立即可见。 */
 function placeCaretAfterToken(el: HTMLElement) {
   const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false); // 光标到末尾（token + 其后空格之后）
+  // 末尾若是 contenteditable=false 的元素（附件 token），光标放到该元素之后（避免落到其内部/框外）
+  const last = el.lastChild;
+  if (last && last.nodeType === 1 && (last as HTMLElement).isContentEditable === false) {
+    range.setStartAfter(last as Node);
+    range.collapse(true);
+  } else {
+    range.selectNodeContents(el);
+    range.collapse(false); // 光标到末尾（token + 其后空格之后）
+  }
   const sel = getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
