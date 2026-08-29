@@ -491,7 +491,7 @@ function renderRefs(plain: string): string {
   // 附件标记 [附件:name] → 内联 chip（显示在输入框内，跟随输入位置）。
   for (const a of attachments.value) {
     const mark = escapeHtml(`[附件:${a.name}]`);
-    html = html.split(mark).join(`<span class="attach-token" data-token="${escapeHtml(a.token)}">📎&nbsp;${escapeHtml(a.name)}<b class="attach-del" data-attach-remove="${escapeHtml(a.token)}">×</b></span>`);
+    html = html.split(mark).join(`<span class="attach-token" data-token="${escapeHtml(a.token)}">${escapeHtml(a.name)}</span>`);
   }
   for (const r of refChips.value) {
     const esc = escapeHtml(r.label);
@@ -639,14 +639,32 @@ function removeAttachment(i: number, which?: "composer" | "home") {
   rebuildComposerHtml();
   rebuildHomeHtml();
 }
-/** 输入框内点击：命中附件 chip 的 ×（data-attach-remove）则删除该附件并移除其标记。 */
-function onEditorClicked(which: "composer" | "home", e: MouseEvent) {
-  const el = e.target as HTMLElement;
-  const del = el.closest("[data-attach-remove]");
-  if (!del) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const token = del.getAttribute("data-attach-remove") || "";
+/** 输入框按键：Enter 发送；Backspace/Delete 落在附件 token 上时整体删除该附件（一次删除整个文件）。 */
+function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (which === "home") startInbox();
+    else sendMessage();
+    return;
+  }
+  if (e.key === "Backspace" || e.key === "Delete") {
+    const sel = window.getSelection();
+    if (!sel || !sel.anchorNode) return;
+    // 光标/选区命中某个附件 token → 整体删除（而非逐字）
+    const node = sel.anchorNode;
+    const el: HTMLElement | null = node && node.nodeType === 1
+      ? (node as HTMLElement)
+      : (node.parentElement as HTMLElement | null);
+    const tok = el && el.closest("[data-token]");
+    if (tok) {
+      e.preventDefault();
+      e.stopPropagation();
+      removeByToken(which, tok.getAttribute("data-token") || "");
+    }
+  }
+}
+/** 按附件 token 整体删除：移除输入框中的标记并清理 attachments。 */
+function removeByToken(which: "composer" | "home", token: string) {
   const idx = attachments.value.findIndex((a) => a.token === token);
   if (idx >= 0) removeAttachment(idx, which);
 }
@@ -1299,7 +1317,7 @@ watch(
               <button class="proj-btn" type="button" @click="pickProjectDir">
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
-              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @click="onEditorClicked('home', $event)" @keydown.enter.prevent="startInbox()"></div>
+              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown="onEditorKeydown('home', $event)"></div>
               <div v-if="commandOpen || atOpen" class="home-menu">
                 <template v-if="commandOpen && commandFiltered.length">
                   <div class="menu-group-title">命令</div>
@@ -1538,9 +1556,8 @@ watch(
             :data-placeholder="current.placeholder"
             :ref="(el) => (editorEls.composer = el as HTMLElement | null)"
             @input="onEditorInput('composer', ($event.currentTarget as HTMLElement).innerText)"
-            @click="onEditorClicked('composer', $event)"
             @blur="closeCommandMenu"
-            @keydown.enter.prevent="sendMessage"
+            @keydown="onEditorKeydown('composer', $event)"
           ></div>
           <div class="box-bar">
             <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
@@ -1937,10 +1954,8 @@ watch(
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
-.attach-token { display: inline-flex; align-items: center; gap: 4px; background: rgba(108,140,255,.15); color: #9db4ff; border: 1px solid rgba(108,140,255,.4); border-radius: 99px; padding: 2px 8px; font-size: 12px; margin: 0 2px; vertical-align: middle; white-space: nowrap; }
-.attach-token .attach-del { color: #9db4ff; font-weight: 700; cursor: pointer; padding: 0 0 0 4px; opacity: .7; }
-.attach-token .attach-del:hover { opacity: 1; color: var(--rose); }
-.attach-token:hover { background: rgba(108,140,255,.22); }
+.attach-token { display: inline-block; background: rgba(108,140,255,.16); color: #9db4ff; border-radius: 14px; padding: 2px 12px; font-size: 12.5px; margin: 0 3px; vertical-align: middle; white-space: nowrap; border: 1px solid rgba(108,140,255,.35); }
+.attach-token:hover { background: rgba(108,140,255,.26); }
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }
