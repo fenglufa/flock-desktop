@@ -418,48 +418,67 @@ export function apply(ctx) {
       : undefined
 
     // 创建一个 agent+session（以 conversation.id / 既有 dshSessionId 作为稳定 sessionId）。
-    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时应 resume 恢复该
-    // 持久化会话（保留上下文），而非新建；若 resume 也可行性（cwd/preset 不匹配等）则随机后缀新建
-    // 干净会话兜底（保证能继续对话、不再因旧日志冲突而报错）。旧会话日志成为孤儿不影响。
+    // 关键：ctx.agents.create 对“磁盘已有同 id 持久化日志”不一定在 create 时抛，而是 create 后
+    // （followup / 持久化写入）才炸 id collision。所以必须在 create 前主动查 sessionPersistence：
+    // 磁盘已有 → resume 恢复；否则 create 新建。避免 create OK 后又报 id collision。
     if (!sessionId) sessionId = conv.id
-    let handle
-    let attempts = 0
     console.error(`[flock][dbg] ensureSession conv=${conv.id} sessionId=${sessionId}`)
-    for (;;) {
-      let resumed = false
+    let handle
+
+    // ① 主动判断磁盘是否已持久化该 sessionId
+    let persisted = false
+    try {
+      const persistence = ctx.get('sessionPersistence')
+      if (persistence && typeof persistence.list === 'function') {
+        const headers = await persistence.list()
+        persisted = Array.isArray(headers) && headers.some((h) => h && h.id === sessionId)
+        console.error(`[flock][dbg] persistence.list len=${Array.isArray(headers) ? headers.length : '?'} persisted(${sessionId})=${persisted}`)
+      } else {
+        console.error(`[flock][dbg] sessionPersistence unavailable (${!!persistence})`)
+      }
+    } catch (e) {
+      console.error(`[flock][dbg] persistence.list threw ${e?.message ?? e}`)
+      persisted = false
+    }
+
+    // ② 磁盘已持久化 → resume 恢复（保留上下文），超时/失败则 create 兜底
+    if (persisted) {
+      console.error(`[flock][dbg] persisted "${sessionId}" -> resume`)
       try {
-        handle = await ctx.agents.create({
-          sessionId,
-          meta: {
-            cwd: conv.workspace || conversationCwd(),
-            ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
-          },
-          agentOptions: agentOptions(),
-          ...(setup ? { setup } : {}),
-        })
-        break
-      } catch (err) {
-        const msg = String(err?.message ?? err)
-        console.error(`[flock][dbg] create "${sessionId}" FAILED: ${msg}\n${err?.stack ?? ''}`)
-        // 磁盘已有该 id 的持久化日志 → 尝试 resume 恢复（保留上下文），避免新建后重启又冲突。
-        if (!resumed && /already has a persisted log|id collision/i.test(msg)) {
-          resumed = true
-          console.error(`[flock][dbg] persisted detected for "${sessionId}", trying resume`)
-          try {
-            // resume 恢复磁盘会话；加超时防卡（resume 若长期不 settle 则放弃，走新建兜底）。
-            handle = await Promise.race([
-              ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: agentOptions(), ...(setup ? { setup } : {}) }),
-              new Promise((_, rej) => setTimeout(() => rej(new Error('resume timeout')), 8000)),
-            ])
-            if (handle) { console.error(`[flock][dbg] resume "${sessionId}" OK, breaking`); break }
-          } catch (resumeErr) {
-            // resume 不适用（cwd/preset 不匹配、replay 失败、超时等）→ 放弃，随机后缀新建兜底
-            console.error(`[flock][dbg] resume "${sessionId}" FAILED: ${String(resumeErr?.message ?? resumeErr)}\n${resumeErr?.stack ?? ''}`)
-          }
+        handle = await Promise.race([
+          ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: agentOptions(), ...(setup ? { setup } : {}) }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('resume timeout')), 10000)),
+        ])
+        if (handle) console.error(`[flock][dbg] resume "${sessionId}" OK`)
+      } catch (resumeErr) {
+        console.error(`[flock][dbg] resume "${sessionId}" FAILED: ${resumeErr?.message ?? resumeErr}`)
+      }
+    }
+
+    // ③ create 兜底（无持久化，或 resume 失败/超时）：新建干净会话
+    if (!handle) {
+      console.error(`[flock][dbg] create fresh (persisted=${persisted}) sessionId=${sessionId}`)
+      let attempts = 0
+      for (;;) {
+        try {
+          handle = await ctx.agents.create({
+            sessionId,
+            meta: {
+              cwd: conv.workspace || conversationCwd(),
+              ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
+            },
+            agentOptions: agentOptions(),
+            ...(setup ? { setup } : {}),
+          })
+          console.error(`[flock][dbg] create OK sessionId=${sessionId}`)
+          break
+        } catch (err) {
+          const msg = String(err?.message ?? err)
+          console.error(`[flock][dbg] create "${sessionId}" FAILED: ${msg}\n${err?.stack ?? ''}`)
+          if (++attempts > 3) throw err
+          sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
+          console.error(`[flock][dbg] retry new sessionId=${sessionId}`)
         }
-        if (++attempts > 3) { console.error(`[flock][dbg] give up after ${attempts} attempts, throwing`); throw err }
-        sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
-        console.error(`[flock][dbg] retry with new sessionId=${sessionId}`)
       }
     }
     const entry = { agent: handle.agent, sessionId }
