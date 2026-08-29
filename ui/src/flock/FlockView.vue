@@ -482,11 +482,16 @@ const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind =
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-/** 把纯文本里属于已选引用（refChips）的片段包成蓝色 token，其余原样。 */
+/** 把纯文本里属于已选引用（refChips）的片段以及附件标记包成对应 token，其余原样。 */
 function renderRefs(plain: string): string {
   // contenteditable 会把纯文本行内的普通空格折叠/隐藏，选中后空格不可见，直到再次聚焦才补显。
   // 将普通空格转成 &nbsp;（显示为可见空格），纯文本仍为普通空格不影响发送。
   let html = escapeHtml(plain).replace(/ /g, "&nbsp;");
+  // 附件标记 [附件:name] → 内联 chip（显示在输入框内，跟随输入位置）。
+  for (const a of attachments.value) {
+    const mark = escapeHtml(`[附件:${a.name}]`);
+    html = html.split(mark).join(`<span class="attach-token" data-token="${escapeHtml(a.token)}">📎&nbsp;${escapeHtml(a.name)}<b class="attach-del" data-attach-remove="${escapeHtml(a.token)}">×</b></span>`);
+  }
   for (const r of refChips.value) {
     const esc = escapeHtml(r.label);
     const i = html.indexOf(esc);
@@ -573,9 +578,9 @@ function closeCommandMenu() {
   atOpen.value = false;
 }
 
-// ＋号：附加文件（最小版：选文件 → 把文件名附加到输入，随消息发送；完整上传后续）
+// ＋号：附加文件（把文件名 / 附件 token 插入输入内容，随消息发送；完整上传后续）
 const fileInput = ref<HTMLInputElement | null>(null);
-const attachments = ref<{ name: string }[]>([]);
+const attachments = ref<{ name: string; token: string }[]>([]);
 
 function openFilePicker() {
   fileInput.value?.click();
@@ -585,13 +590,47 @@ function onPickFile(e: Event) {
   const input = e.target as HTMLInputElement;
   const files = input.files;
   if (files && files.length) {
-    for (const f of files) attachments.value.push({ name: f.name });
+    let added = 0;
+    for (const f of files) {
+      const token = `att-${Date.now().toString(36)}-${attachments.value.length}-${added++}`;
+      attachments.value.push({ name: f.name, token });
+      // 把附件标记插入到“当前活动输入框”末尾（跟随已输入内容之后），在输入框内渲染成 chip。
+      const mark = `[附件:${f.name}]`;
+      if (inputSrc.value === "home") {
+        homeInput.value += mark;
+      } else {
+        composerInput.value += mark;
+      }
+    }
+    rebuildComposerHtml();
+    rebuildHomeHtml();
   }
   input.value = "";
 }
 
-function removeAttachment(i: number) {
+function removeAttachment(i: number, which?: "composer" | "home") {
+  const a = attachments.value[i];
+  // 同步移除输入内容中的对应附件标记
+  if (a) {
+    const mark = `[附件:${a.name}]`;
+    const t = which ?? inputSrc.value;
+    if (t === "home") homeInput.value = homeInput.value.split(mark).join("");
+    else composerInput.value = composerInput.value.split(mark).join("");
+  }
   attachments.value.splice(i, 1);
+  rebuildComposerHtml();
+  rebuildHomeHtml();
+}
+/** 输入框内点击：命中附件 chip 的 ×（data-attach-remove）则删除该附件并移除其标记。 */
+function onEditorClicked(which: "composer" | "home", e: MouseEvent) {
+  const el = e.target as HTMLElement;
+  const del = el.closest("[data-attach-remove]");
+  if (!del) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const token = del.getAttribute("data-attach-remove") || "";
+  const idx = attachments.value.findIndex((a) => a.token === token);
+  if (idx >= 0) removeAttachment(idx, which);
 }
 
 // 选择项目：弹系统文件夹选择器（Rust command + tauri dialog），把选中路径设为工作空间。
@@ -963,6 +1002,7 @@ function startInbox(text?: string) {
   const display = stripSendExtras(raw);
   homeInput.value = "";
   refChips.value = [];
+  attachments.value = [];
   if (editorEls.home) editorEls.home.innerHTML = "";
   void sendInboxText(sender, display);
 }
@@ -998,16 +1038,14 @@ function sendMessage() {
   if (!raw) return;
   // refChips：@会话 → canonical mention（Agent 可解析注入）；@文件 → 完整路径（Agent 能读）。
   // 界面/历史展示用 readable（@标题 / @文件），不输出 mention ID 与引用路径行。
+  // 附件已作为 [附件:name] 标记内联在 raw 中（随输入框显示），发送内容即包含。
   const sender = buildSendContent(raw);
   const display = stripSendExtras(raw);
-  const attach = attachments.value.length
-    ? `\n\n[附件: ${attachments.value.map((a) => a.name).join(", ")}]`
-    : "";
   composerInput.value = "";
   refChips.value = [];
   attachments.value = [];
   if (editorEls.composer) editorEls.composer.innerHTML = "";
-  if (mode.value === "inbox") void sendInboxText(sender + attach, display + attach);
+  if (mode.value === "inbox") void sendInboxText(sender, display);
   // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
 }
 
@@ -1241,7 +1279,7 @@ watch(
               <button class="proj-btn" type="button" @click="pickProjectDir">
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
-              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown.enter.prevent="startInbox()"></div>
+              <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @click="onEditorClicked('home', $event)" @keydown.enter.prevent="startInbox()"></div>
               <div v-if="commandOpen || atOpen" class="home-menu">
                 <template v-if="commandOpen && commandFiltered.length">
                   <div class="menu-group-title">命令</div>
@@ -1480,15 +1518,10 @@ watch(
             :data-placeholder="current.placeholder"
             :ref="(el) => (editorEls.composer = el as HTMLElement | null)"
             @input="onEditorInput('composer', ($event.currentTarget as HTMLElement).innerText)"
+            @click="onEditorClicked('composer', $event)"
             @blur="closeCommandMenu"
             @keydown.enter.prevent="sendMessage"
           ></div>
-          <div v-if="attachments.length" class="attach-row">
-            <span v-for="(a, i) in attachments" :key="i" class="attach-chip">
-              📎 {{ a.name }}
-              <button type="button" @click="removeAttachment(i)">×</button>
-            </span>
-          </div>
           <div class="box-bar">
             <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
             <select
@@ -1884,9 +1917,10 @@ watch(
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
-.attach-row { position: absolute; bottom: calc(100% + 6px); left: 0; display: flex; gap: 6px; flex-wrap: wrap; }
-.attach-chip { font-size: 12px; padding: 4px 8px; border-radius: 99px; background: var(--soft); color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
-.attach-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.attach-token { display: inline-flex; align-items: center; gap: 4px; background: rgba(108,140,255,.15); color: #9db4ff; border: 1px solid rgba(108,140,255,.4); border-radius: 99px; padding: 2px 8px; font-size: 12px; margin: 0 2px; vertical-align: middle; white-space: nowrap; }
+.attach-token .attach-del { color: #9db4ff; font-weight: 700; cursor: pointer; padding: 0 0 0 4px; opacity: .7; }
+.attach-token .attach-del:hover { opacity: 1; color: var(--rose); }
+.attach-token:hover { background: rgba(108,140,255,.22); }
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }

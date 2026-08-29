@@ -67,7 +67,6 @@ function readableUserText(raw) {
   return raw
     .replace(/@\[([^\]\\]*(?:\\.[^\]\\]*)*)\]\(dsh-session:[^)]*\)/g, '@$1')
     .replace(/\n*\[引用文件:[^\n]*\]/g, '')
-    .replace(/\n*\[附件:[^\n]*\]/g, '')
     .trim()
 }
 
