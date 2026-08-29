@@ -1932,9 +1932,11 @@ watch(
 .file-input { display: none; }
 .attach-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 2px; }
 /* 固定输入框高度：home/composer 统一高度，添加附件也保持相同高度（附件条在框内不撑高） */
-.composer .box, .home .box { display: flex; flex-direction: column; height: 150px; align-items: stretch; }
+.composer .box, .home .box { display: flex; flex-direction: column; height: 176px; }
 .composer .box .cta-editor, .home .box .cta-editor { flex: 1; min-height: 0; overflow-y: auto; }
-.composer .box .attach-bar, .home .box .attach-bar { flex-shrink: 0; max-height: 56px; overflow-y: auto; }
+.composer .box .attach-bar, .home .box .attach-bar { flex-shrink: 0; max-height: 52px; overflow-y: auto; }
+/* 空态首页：保持 proj-btn 靠左，不被 flex 拉伸/居中 */
+.home .box .proj-btn { align-self: flex-start; text-align: left; }
 .attach-token { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: rgba(108,140,255,.16); color: #9db4ff; border: 1px solid rgba(108,140,255,.35); border-radius: 14px; padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
 .attach-name { overflow: hidden; text-overflow: ellipsis; }
 .attach-del { border: 0; background: transparent; color: #9db4ff; cursor: pointer; font-size: 14px; line-height: 1; padding: 0; opacity: .7; }
