@@ -9,6 +9,8 @@ export interface ListItem {
   sub: string;
   time?: string;
   status?: "idle" | "wait" | "fail" | "run";
+  /** 状态提示语的颜色类别（运行中/等待审批/等待决策/失败）。 */
+  subClass?: "run" | "approval" | "question" | "error";
   task?: string;
   taskLabel?: string;
   active?: boolean;

@@ -132,22 +132,13 @@ function stopApprovalPolling() {
 const currentApprovals = computed(() =>
   pendingApprovals.value.filter(a => !activeConvId.value || a.conversationId === activeConvId.value),
 );
-// 审批覆盖层延迟显示：给 Agent 当前回合的说明文字一个流式输出窗口，避免“还没看到说明就先弹审批”。
-const approvalVisible = ref(false);
-let approvalShowTimer: ReturnType<typeof setTimeout> | null = null;
-watch(currentApprovals, (list) => {
-  if (approvalShowTimer) { clearTimeout(approvalShowTimer); approvalShowTimer = null; }
-  if (list.length) {
-    approvalShowTimer = setTimeout(() => { approvalVisible.value = true; }, 1000);
-  } else {
-    approvalVisible.value = false;
-  }
-});
+// 审批覆盖层：当前会话有待决审批即显示（切回会话立即出现，不再延迟）。
+const approvalVisible = computed(() => currentApprovals.value.length > 0);
 
-// —— 用户决策窗口（Agent 用 ask_user_question 询问用户选择方案/回答问题）——
+// —— 用户决策窗口（Agent 用 ask_user_question 询问用户选择方案/回答问题） ——
 const pendingQuestions = ref<PendingQuestion[]>([]);
-const questionVisible = ref(false);
-let questionShowTimer: ReturnType<typeof setTimeout> | null = null;
+// 决策窗口：当前会话有未决决策即显示（切回会话立即出现，不再延迟）。
+const questionVisible = computed(() => !!currentQuestionSession.value);
 let questionPollTimer: ReturnType<typeof setInterval> | null = null;
 const questionIdx = ref(0); // 当前展示第几个问题（多问题时切换）
 // 每题已选/自定义回答（按 question id 记录）
@@ -181,18 +172,21 @@ function stopQuestionPolling() {
   if (questionPollTimer) { clearInterval(questionPollTimer); questionPollTimer = null; }
 }
 
-// 轮询到“当前会话”有决策问题时，延迟展示决策窗口（给 Agent 说明输出窗口）。
+// 轮询到“当前会话”的决策问题时，仅在新决策出现时重置题目索引并预置答案容器。
+// 用决策 id 区分：轮询刷新同一决策不会重置（解决多决策点“下一个”自动跳回问题 6）。
+let shownQuestionId: string | null = null;
 watch(currentQuestionSession, (p) => {
-  if (questionShowTimer) { clearTimeout(questionShowTimer); questionShowTimer = null; }
-  if (p) {
-    questionIdx.value = 0;
-    // 预置每题的回答容器
+  const pid = p?.id ?? null;
+  if (!p) {
+    shownQuestionId = null;
+    return;
+  }
+  if (pid !== shownQuestionId) {
+    shownQuestionId = pid;
+    questionIdx.value = 0; // 仅新决策（或切到另一个会话/另一组决策）重置
     for (const q of p.questions ?? []) {
       if (!answersMap.value[q.id]) answersMap.value[q.id] = { selected: [], custom: "" };
     }
-    questionShowTimer = setTimeout(() => { questionVisible.value = true; }, 1200);
-  } else {
-    questionVisible.value = false;
   }
 });
 
@@ -241,7 +235,7 @@ async function submitQuestions() {
     console.error("submit question answers failed:", e);
   } finally {
     pendingQuestions.value = pendingQuestions.value.filter((x) => x.id !== p.id);
-    questionVisible.value = false;
+    shownQuestionId = null;
     questionIdx.value = 0;
   }
 }
@@ -659,6 +653,12 @@ const current = computed(() => {
         : hasQuestion ? "等待决策"
         : running ? "运行中…"
         : last ? last.slice(0, 40) : "新会话",
+      // 状态提示语的颜色类别
+      subClass: c.status === "error" ? "error"
+        : waiting ? "approval"
+        : hasQuestion ? "question"
+        : running ? "run"
+        : undefined,
       time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       convId: c.id,
       // 正在执行（无论当前是否在看它）→ run 绿色动效；错误 → fail；否则无状态点。
@@ -808,10 +808,12 @@ async function confirmRename(id: string) {
 
 /** 发送一条消息（真实后端 + SSE 流式）。 */
 async function sendInboxText(content: string) {
-  if (anyStreaming.value) return;
   try {
     let conv = conversations.value.find((c) => c.id === activeConvId.value);
     const isNew = !conv;
+    // 并发保护：仅当“要发送的这个会话”本身正在运行（Agent 仍在执行/等待审批/决策）时才拦截，
+    // 其它会话不受影响（某会话有审批/决策任务时，其它会话仍可正常对话）。
+    if (conv && activeStreamConv.value === conv.id) return;
     if (!conv) {
       const r = await createConversation({
         kind: "inbox",
@@ -1149,7 +1151,7 @@ watch(
               <span v-else class="itit" :class="{ pinned: item.convId && isPinned(item.convId) }">{{ item.title }}</span>
               <span class="itm">{{ item.time || '' }}</span>
             </div>
-            <div class="isub">{{ item.sub }}</div>
+            <div class="isub" :class="item.subClass">{{ item.sub }}</div>
             <div v-if="item.task" class="chip" :class="item.task">{{ item.taskLabel }}</div>
           </div>
           <!-- hover / 菜单展开时显示 “…” 按钮 -->
@@ -1638,6 +1640,10 @@ watch(
 .itit { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .itm { font-size: 11px; color: var(--dim); }
 .isub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.isub.run { color: var(--green); }
+.isub.approval { color: var(--amber); }
+.isub.question { color: var(--accent); }
+.isub.error { color: var(--rose); }
 .chip { display: inline-flex; font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-top: 6px; }
 .chip.wait { color: var(--amber); background: rgba(245,185,66,.12); }
 .chip.fail { color: var(--rose); background: rgba(240,113,120,.12); }
@@ -1765,9 +1771,8 @@ watch(
 .approval-overlay-reason { color: var(--muted); font-size: 12px; word-break: break-word; max-height: 52px; overflow: auto; }
 .approval-overlay-actions { display: flex; gap: 8px; justify-content: flex-end; }
 /* 用户决策窗口 */
-.question-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 29; background: rgba(20,22,28,.94); border: 1px solid var(--border); border-radius: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; overflow-y: auto; }
-.composer .box:has(> .question-overlay) { min-height: 240px; }
-.composer .box:has(> .question-overlay) .cta-editor { min-height: 150px; }
+/* 用户决策窗口：独立浮层，覆盖底部输入框(main)区域；不限制高度到输入框容器，内容多时向上展开完整展示 */
+.question-overlay { position: fixed; left: 368px; right: 0; bottom: 0; z-index: 60; background: var(--bg-elev); border: 1px solid var(--border); border-top-left-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; max-height: calc(100vh - 24px); overflow-y: auto; box-shadow: 0 -8px 30px rgba(0,0,0,.35); }
 .question-header { display: flex; align-items: center; justify-content: space-between; }
 .question-title { font-size: 13px; font-weight: 700; color: var(--accent); }
 .question-progress { font-size: 11px; color: var(--muted); }
@@ -1829,7 +1834,7 @@ watch(
 .cmd-desc { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { flex: 1; min-height: 44px; resize: none; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px; outline: 0; }
 .cta-editor {
-  min-height: 44px; background: var(--bg-elev); border: 1px solid var(--border);
+  min-height: 88px; background: var(--bg-elev); border: 1px solid var(--border);
   border-radius: 12px; padding: 12px 14px; color: var(--text); font: inherit; font-size: 14px;
   outline: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
 }
