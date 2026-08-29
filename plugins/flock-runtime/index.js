@@ -115,6 +115,32 @@ export function apply(ctx) {
     }
   }
 
+  /** Flock 产品身份提示词（替换 DSH 默认 identity/persona，使 Agent 自我介绍为 Flock）。 */
+  const FLOCK_PERSONA = `你是 Flock，一个多功能的 AI 助手，构建并深度集成在 DeepSeek Harness（@deepseek-ai/dsh）之上。
+当你被问及"你是谁""介绍你自己"或类似身份问题时，请回答你是 Flock，而不是 DeepSeek Harness / DSH。
+你能通过 DeepSeek 模型与各类本机工具协作完成任务。`
+
+  /**
+   * 把 Agent 的 system-prompt 里的默认 harness/persona 段替换为 Flock 身份，
+   * 使模型在自我介绍身份时回答"我是 Flock"，而非"DeepSeek Harness"。
+   */
+  function installFlockIdentity(agent) {
+    const agentCtx = agent.ctx
+    if (agentCtx._flockIdentityInstalled) return
+    agentCtx._flockIdentityInstalled = true
+    agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+      const assembled = await next()
+      if (!assembled || !Array.isArray(assembled.sections)) return assembled
+      const persona = assembled.sections.find((s) => s && s.name === 'deployment:persona')
+      if (persona) {
+        persona.text = FLOCK_PERSONA
+      } else {
+        assembled.sections.unshift({ name: 'deployment:persona', text: FLOCK_PERSONA })
+      }
+      return assembled
+    })
+  }
+
   /** 当前会话模型：优先已选 selectionRef，其次已组装请求头，最后默认。 */
   function currentModel(agent, selection) {
     if (selection && selection.current !== undefined) return selection.current
@@ -356,6 +382,7 @@ export function apply(ctx) {
     if (entry && entry.agent === agent) return entry
     const selection = { current: undefined, assembled: undefined }
     installSelection(agent, selection)
+    installFlockIdentity(agent)
     const sel = { agent, selection }
     selectionByConv.set(conversationId, sel)
     return sel
