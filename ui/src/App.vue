@@ -26,33 +26,38 @@ function onCtxMenu(e: MouseEvent) {
   ctxMenu.value = text ? { x: Math.min(e.clientX, window.innerWidth - 120), y: e.clientY } : null;
   ctxMenuText = text;
 }
-async function copySelected() {
+function copySelected() {
   const text = ctxMenuText;
   ctxMenu.value = null;
   ctxMenuText = "";
   if (!text) return;
-  try {
-    await navigator.clipboard?.writeText(text);
-    return;
-  } catch {
-    /* clipboard API 不可用/被拒（WKWebView 等），走下方 execCommand 兜底 */
-  }
+  // 不走 navigator.clipboard（WKWebView 下可能挂起/不生效），统一用 textarea + execCommand('copy')，
+  // 这在用户 click 手势内同步执行，兼容 Tauri/WKWebView。
   copyViaTextarea(text);
 }
-/** 用临时 textarea + document.execCommand('copy') 兜底复制（兼容非安全上下文/WebView）。 */
+/** 用临时 textarea + document.execCommand('copy') 复制（兼容非安全上下文/WebView）。 */
 function copyViaTextarea(text: string) {
   const ta = document.createElement("textarea");
   ta.value = text;
   ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "0";
   ta.style.opacity = "0";
+  ta.setAttribute("readonly", "");
   document.body.appendChild(ta);
+  ta.focus();
   ta.select();
+  ta.setSelectionRange(0, text.length);
+  let copied = false;
   try {
-    document.execCommand("copy");
+    copied = document.execCommand("copy");
   } catch {
-    /* ignore */
+    copied = false;
   }
   document.body.removeChild(ta);
+  if (!copied) {
+    console.warn("[copy] execCommand copy returned false", text.slice(0, 20));
+  }
 }
 function closeCtxMenu() {
   ctxMenu.value = null;
@@ -106,6 +111,7 @@ defineExpose({ enterFlock });
     v-if="ctxMenu"
     class="ctx-copy"
     :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+    @pointerdown.stop
     @contextmenu.prevent="copySelected"
     @click.stop="copySelected"
   >
