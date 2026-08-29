@@ -639,7 +639,14 @@ function removeAttachment(i: number, which?: "composer" | "home") {
   rebuildComposerHtml();
   rebuildHomeHtml();
 }
-/** 输入框按键：Enter 发送；Backspace/Delete 落在附件 token 上时整体删除该附件（一次删除整个文件）。 */
+/** 返回节点所属的 attach-token 元素（节点本身或祖先带 [data-token]）。 */
+function attachTokenOfNode(n: Node | null): HTMLElement | null {
+  if (!n) return null;
+  const el = n.nodeType === 1 ? (n as HTMLElement) : (n.parentElement as HTMLElement | null);
+  if (!el || typeof el.closest !== "function") return null;
+  return el.closest("[data-token]") as HTMLElement | null;
+}
+/** 输入框按键：Enter 发送；Backspace/Delete 命中附件 token 时整体删除该附件（一次删除整个文件）。 */
 function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
   if (e.key === "Enter") {
     e.preventDefault();
@@ -647,20 +654,26 @@ function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
     else sendMessage();
     return;
   }
-  if (e.key === "Backspace" || e.key === "Delete") {
-    const sel = window.getSelection();
-    if (!sel || !sel.anchorNode) return;
-    // 光标/选区命中某个附件 token → 整体删除（而非逐字）
-    const node = sel.anchorNode;
-    const el: HTMLElement | null = node && node.nodeType === 1
-      ? (node as HTMLElement)
-      : (node.parentElement as HTMLElement | null);
-    const tok = el && el.closest("[data-token]");
-    if (tok) {
-      e.preventDefault();
-      e.stopPropagation();
-      removeByToken(which, tok.getAttribute("data-token") || "");
-    }
+  if (e.key !== "Backspace" && e.key !== "Delete") return;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
+  const range = sel.getRangeAt(0);
+  const node = range.startContainer;
+  let tok = attachTokenOfNode(node);
+  // 退格且光标在紧贴 token 之后（startOffset 0）：前一个兄弟是 token
+  if (!tok && e.key === "Backspace" && range.startOffset === 0) {
+    let prev: Node | null = node;
+    if (prev.nodeType !== 1) prev = prev.parentElement;
+    tok = attachTokenOfNode(prev && prev.previousSibling);
+  }
+  // 删除键且光标紧贴 token 之前
+  if (!tok && e.key === "Delete" && node.nodeType === 1) {
+    tok = attachTokenOfNode((node as HTMLElement).nextSibling);
+  }
+  if (tok) {
+    e.preventDefault();
+    e.stopPropagation();
+    removeByToken(which, tok.getAttribute("data-token") || "");
   }
 }
 /** 按附件 token 整体删除：移除输入框中的标记并清理 attachments。 */
@@ -1954,8 +1967,8 @@ watch(
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
-.attach-token { display: inline-block; background: rgba(108,140,255,.16); color: #9db4ff; border-radius: 14px; padding: 2px 12px; font-size: 12.5px; margin: 0 3px; vertical-align: middle; white-space: nowrap; border: 1px solid rgba(108,140,255,.35); }
-.attach-token:hover { background: rgba(108,140,255,.26); }
+:deep(.attach-token) { display: inline-block; background: rgba(108,140,255,.16); color: #9db4ff; border-radius: 14px; padding: 2px 12px; font-size: 12.5px; margin: 0 3px; vertical-align: middle; white-space: nowrap; border: 1px solid rgba(108,140,255,.35); }
+:deep(.attach-token:hover) { background: rgba(108,140,255,.26); }
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }
