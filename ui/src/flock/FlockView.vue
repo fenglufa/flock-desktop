@@ -26,6 +26,10 @@ import {
   fetchPendingApprovals,
   decideApproval,
   type PendingApproval,
+  fetchPendingQuestions,
+  submitQuestionAnswers,
+  type PendingQuestion,
+  type UserQuestion,
   selectSessionModel,
   setSessionPermission,
   type Conversation,
@@ -139,6 +143,108 @@ watch(currentApprovals, (list) => {
     approvalVisible.value = false;
   }
 });
+
+// —— 用户决策窗口（Agent 用 ask_user_question 询问用户选择方案/回答问题）——
+const pendingQuestions = ref<PendingQuestion[]>([]);
+const questionVisible = ref(false);
+let questionShowTimer: ReturnType<typeof setTimeout> | null = null;
+let questionPollTimer: ReturnType<typeof setInterval> | null = null;
+const questionIdx = ref(0); // 当前展示第几个问题（多问题时切换）
+// 每题已选/自定义回答（按 question id 记录）
+const answersMap = ref<Record<string, { selected: string[]; custom: string }>>({});
+
+/** 当前活动会话是否有等待决策的问题（用于会话列表“等待决策”状态）。 */
+function pendingQuestionOf(cid: string | null | undefined): PendingQuestion | undefined {
+  return pendingQuestions.value.find(q => !cid || q.conversationId === cid);
+}
+const currentQuestionSession = computed(() => {
+  const p = pendingQuestions.value.find(q => !activeConvId.value || q.conversationId === activeConvId.value);
+  return p ?? null;
+});
+const currentQuestion = computed<UserQuestion | null>(() => {
+  const p = currentQuestionSession.value;
+  if (!p) return null;
+  return p.questions[questionIdx.value] ?? null;
+});
+
+function pollQuestions() {
+  try {
+    fetchPendingQuestions().then((r) => { if (r.ok) pendingQuestions.value = r.questions; }).catch(() => {});
+  } catch { /* 忽略轮询临时失败 */ }
+}
+function startQuestionPolling() {
+  stopQuestionPolling();
+  void pollQuestions();
+  questionPollTimer = setInterval(() => void pollQuestions(), 1500);
+}
+function stopQuestionPolling() {
+  if (questionPollTimer) { clearInterval(questionPollTimer); questionPollTimer = null; }
+}
+
+// 轮询到“当前会话”有决策问题时，延迟展示决策窗口（给 Agent 说明输出窗口）。
+watch(currentQuestionSession, (p) => {
+  if (questionShowTimer) { clearTimeout(questionShowTimer); questionShowTimer = null; }
+  if (p) {
+    questionIdx.value = 0;
+    // 预置每题的回答容器
+    for (const q of p.questions ?? []) {
+      if (!answersMap.value[q.id]) answersMap.value[q.id] = { selected: [], custom: "" };
+    }
+    questionShowTimer = setTimeout(() => { questionVisible.value = true; }, 1200);
+  } else {
+    questionVisible.value = false;
+  }
+});
+
+function questionAnswer(): { selected: string[]; custom: string } {
+  const q = currentQuestion.value;
+  if (!q) return { selected: [], custom: "" };
+  return answersMap.value[q.id] ??= { selected: [], custom: "" };
+}
+function toggleQuestionOpt(label: string) {
+  const q = currentQuestion.value;
+  if (!q) return;
+  const a = answersMap.value[q.id] ??= { selected: [], custom: "" };
+  if (q.multiSelect) {
+    a.selected = a.selected.includes(label) ? a.selected.filter(l => l !== label) : [...a.selected, label];
+  } else {
+    a.selected = [label];
+    a.custom = ""; // 选了预设选项则清空自定义
+  }
+}
+function setQuestionCustom(v: string) {
+  const q = currentQuestion.value;
+  if (!q) return;
+  const a = answersMap.value[q.id] ??= { selected: [], custom: "" };
+  a.custom = v;
+  if (v.trim()) a.selected = []; // 输入自定义则清空预设选择
+}
+function canSubmitQuestions(): boolean {
+  const p = currentQuestionSession.value;
+  if (!p) return false;
+  // 每个问题至少有一个选择或自定义回答才可提交
+  return (p.questions ?? []).every((q) => {
+    const a = answersMap.value[q.id];
+    return !!a && (a.selected.length > 0 || !!a.custom.trim());
+  });
+}
+async function submitQuestions() {
+  const p = currentQuestionSession.value;
+  if (!p || !canSubmitQuestions()) return;
+  const answers = (p.questions ?? []).map((q) => {
+    const a = answersMap.value[q.id];
+    return { id: q.id, selected: a?.selected ?? [], ...(a?.custom?.trim() ? { custom: a.custom } : {}) };
+  });
+  try {
+    await submitQuestionAnswers(p.id, answers);
+  } catch (e) {
+    console.error("submit question answers failed:", e);
+  } finally {
+    pendingQuestions.value = pendingQuestions.value.filter((x) => x.id !== p.id);
+    questionVisible.value = false;
+    questionIdx.value = 0;
+  }
+}
 async function handleApprovalDecision(d: PendingApproval, decision: "allow-once" | "reject") {
   try {
     await decideApproval(d.id, decision);
@@ -542,19 +648,21 @@ const current = computed(() => {
     .map((c) => {
     const running = activeStreamConv.value === c.id;
     const waiting = pendingApprovals.value.some(a => a.conversationId === c.id);
+    const hasQuestion = !!pendingQuestionOf(c.id);
     const last = (c.lastMessage || "").replace(/\s+/g, " ").trim();
     return {
       kind: "flock",
       title: c.title || "新会话",
-      // 会话列表摘要：运行/审批中给状态文字，否则显示最后一条消息。
+      // 会话列表摘要：审批/决策/运行给状态文字，否则显示最后一条消息。
       sub: c.status === "error" ? "运行失败"
         : waiting ? "等待权限审批"
+        : hasQuestion ? "等待决策"
         : running ? "运行中…"
         : last ? last.slice(0, 40) : "新会话",
       time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       convId: c.id,
       // 正在执行（无论当前是否在看它）→ run 绿色动效；错误 → fail；否则无状态点。
-      status: c.status === "error" ? "fail" : running ? "run" : undefined,
+      status: c.status === "error" ? "fail" : (running || hasQuestion || waiting) ? "run" : undefined,
       active: c.id === activeConvId.value,
     };
   });
@@ -897,7 +1005,8 @@ function greeting(): string {
 
 onMounted(() => {
   startApprovalPolling();
-  onUnmounted(() => stopApprovalPolling());
+  startQuestionPolling();
+  onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); });
   void refreshConversations();
   void (async () => {
     try {
@@ -1392,6 +1501,75 @@ watch(
               </div>
             </div>
           </div>
+          <!-- 用户决策窗口：Agent 用 ask_user_question 询问方案/问题，覆盖底部输入框，不阻塞其它操作 -->
+          <div v-if="questionVisible && currentQuestionSession" class="question-overlay" @click.stop>
+            <div class="question-header">
+              <span class="question-title">需要你的决定</span>
+              <span v-if="(currentQuestionSession!.questions?.length ?? 0) > 1" class="question-progress">
+                {{ questionIdx + 1 }} / {{ currentQuestionSession!.questions?.length }}
+              </span>
+            </div>
+            <template v-if="currentQuestion">
+              <div class="question-text">
+                {{ currentQuestion.question }}
+                <span v-if="currentQuestion.detail" class="question-detail">{{ currentQuestion.detail }}</span>
+              </div>
+              <div v-if="currentQuestion.options?.length" class="question-options">
+                <button
+                  v-for="o in currentQuestion.options"
+                  :key="o.label"
+                  type="button"
+                  class="q-option"
+                  :class="{ on: (questionAnswer().selected.includes(o.label)) }"
+                  @click="toggleQuestionOpt(o.label)"
+                >
+                  <span class="q-check">{{ questionAnswer().selected.includes(o.label) ? '✓' : '' }}</span>
+                  <span class="q-label">{{ o.label }}</span>
+                  <span v-if="o.description" class="q-desc">{{ o.description }}</span>
+                </button>
+              </div>
+              <!-- 自定义回答入口：选项的最下面，点击可输入内容 -->
+              <div class="q-custom">
+                <textarea
+                  :value="questionAnswer().custom"
+                  class="q-custom-input"
+                  rows="2"
+                  placeholder="自定义回答（如果没有想要的选项，在这里输入）"
+                  @input="setQuestionCustom(($event.target as HTMLTextAreaElement).value)"
+                ></textarea>
+              </div>
+            </template>
+            <div class="question-actions">
+              <button
+                v-if="questionIdx > 0"
+                type="button"
+                class="btn"
+                @click="questionIdx--"
+              >上一个</button>
+              <template v-if="(currentQuestionSession!.questions?.length ?? 0) > 1">
+                <button
+                  v-if="questionIdx < (currentQuestionSession!.questions?.length ?? 0) - 1"
+                  type="button"
+                  class="btn pri"
+                  @click="questionIdx++"
+                >下一个</button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn pri"
+                  :disabled="!canSubmitQuestions()"
+                  @click="submitQuestions()"
+                >提交</button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="btn pri"
+                :disabled="!canSubmitQuestions()"
+                @click="submitQuestions()"
+              >提交</button>
+            </div>
+          </div>
         </div>
       </div>
     </main>
@@ -1586,6 +1764,28 @@ watch(
 .approval-overlay-desc strong { color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .approval-overlay-reason { color: var(--muted); font-size: 12px; word-break: break-word; max-height: 52px; overflow: auto; }
 .approval-overlay-actions { display: flex; gap: 8px; justify-content: flex-end; }
+/* 用户决策窗口 */
+.question-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 29; background: rgba(20,22,28,.94); border: 1px solid var(--border); border-radius: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; overflow-y: auto; }
+.composer .box:has(> .question-overlay) { min-height: 240px; }
+.composer .box:has(> .question-overlay) .cta-editor { min-height: 150px; }
+.question-header { display: flex; align-items: center; justify-content: space-between; }
+.question-title { font-size: 13px; font-weight: 700; color: var(--accent); }
+.question-progress { font-size: 11px; color: var(--muted); }
+.question-text { font-size: 14px; color: var(--text); line-height: 1.5; word-break: break-word; }
+.question-detail { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; }
+.question-options { display: flex; flex-direction: column; gap: 6px; }
+.q-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); cursor: pointer; text-align: left; }
+.q-option:hover { border-color: #3a4252; }
+.q-option.on { border-color: var(--accent); background: var(--soft); }
+.q-check { width: 16px; height: 16px; flex-shrink: 0; border: 1px solid var(--border); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: var(--accent); font-weight: 700; font-size: 11px; margin-top: 1px; }
+.q-option.on .q-check { border-color: var(--accent); }
+.q-label { font-size: 13px; line-height: 1.4; }
+.q-desc { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.q-custom { margin-top: 2px; }
+.q-custom-input { width: 100%; box-sizing: border-box; background: var(--bg); border: 1px dashed var(--border); border-radius: 10px; color: var(--text); font: inherit; font-size: 13px; padding: 8px 10px; resize: vertical; outline: none; }
+.q-custom-input:focus { border-color: var(--accent); }
+.question-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; }
+.question-actions .btn:disabled { opacity: .5; cursor: not-allowed; }
 .msg { display: flex; gap: 12px; margin-bottom: 16px; max-width: 78%; }
 .msg.human { margin-left: auto; flex-direction: row-reverse; }
 .msg .ma { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }

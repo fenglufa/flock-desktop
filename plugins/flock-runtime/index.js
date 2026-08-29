@@ -297,6 +297,56 @@ export function apply(ctx) {
     return { ok: true }
   }
 
+  // —— 用户决策（ask_user_question）：注册 UI provider，把 Agent 的问题/方案抛给前端弹决策窗口，
+  //    等用户在窗口里选择/自定义回答后回传。后端只负责挂起与透传，前端负责收集答案。
+  const pendingQuestions = new Map() // id → { finish, conversationId, questions }
+  function installQuestionAnswerer() {
+    if (pendingQuestions._installed) return
+    pendingQuestions._installed = true
+    const uq = ctx.get('userQuestions')
+    if (!uq || typeof uq.registerProvider !== 'function') {
+      ctx.logger?.warn?.('[flock-runtime] userQuestions service unavailable; decision window disabled')
+      return
+    }
+    try {
+      const dispose = uq.registerProvider({
+        ask(request) {
+          if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
+            return Promise.reject(new Error('ask requires at least one question'))
+          }
+          const id = randomUUID()
+          const conversationId = (request.agent && bySession.get(request.agent.id)) || null
+          return new Promise((resolve, reject) => {
+            const finish = (answer) => { if (pendingQuestions.delete(id)) resolve(answer) }
+            const onAbort = () => { if (pendingQuestions.delete(id)) reject(new Error('ASK_ABORTED')) }
+            pendingQuestions.set(id, { finish, reject: onAbort, conversationId, questions: request.questions })
+            if (request.signal?.aborted) { onAbort(); return }
+            request.signal?.addEventListener('abort', onAbort, { once: true })
+          })
+        },
+      })
+      ctx.effect(() => dispose, '@flock/dsh-runtime: user-questions provider')
+    } catch (e) {
+      ctx.logger?.error?.(`[flock-runtime] register user-questions provider failed: ${e?.stack ?? e}`)
+    }
+  }
+  installQuestionAnswerer()
+
+  /** 未决用户决策（供前端轮询弹决策窗口）。 */
+  function listPendingQuestions() {
+    return [...pendingQuestions.entries()].map(([id, p]) => ({
+      id, conversationId: p.conversationId, questions: p.questions,
+    }))
+  }
+  /** 前端回传决策答案（answers 形如 { id, selected: [], custom? }[]）。 */
+  function resolveQuestion(id, answers) {
+    const p = pendingQuestions.get(id)
+    if (!p) return { ok: false, reason: 'not-found' }
+    if (!Array.isArray(answers)) return { ok: false, reason: 'invalid-answer' }
+    p.finish({ answers })
+    return { ok: true }
+  }
+
   /**
    * 为该 conversation 建立可变模型选择并安装到 agent（自管，需 api-gateway 已剔除）。
    * 幂等：重复调用只复用已建的 selectionRef。
@@ -672,6 +722,8 @@ export function apply(ctx) {
     listSkills,
     listPendingApprovals,
     resolveApproval,
+    listPendingQuestions,
+    resolveQuestion,
     sessionPermission,
     setPermission,
   })

@@ -291,6 +291,38 @@ export function decideApproval(
   });
 }
 
+// —— Agent 询问用户做决策（ask_user_question）——
+export interface UserQuestion {
+  id: string;
+  question: string;
+  detail?: string;
+  header?: string;
+  options?: { label: string; description?: string }[];
+  multiSelect?: boolean;
+}
+export interface PendingQuestion {
+  id: string;
+  conversationId?: string | null;
+  questions: UserQuestion[];
+}
+export interface QuestionAnswerItem {
+  id: string;
+  selected: string[];
+  custom?: string;
+}
+export function fetchPendingQuestions(): Promise<{ ok: boolean; questions: PendingQuestion[] }> {
+  return json("/flock/v1/user-questions");
+}
+export function submitQuestionAnswers(
+  questionId: string,
+  answers: QuestionAnswerItem[],
+): Promise<{ ok: boolean; questionId: string }> {
+  return json(`/flock/v1/user-questions/${questionId}`, {
+    method: "POST",
+    body: JSON.stringify({ answers }),
+  });
+}
+
 export function fetchSessionModel(
   conversationId: string,
 ): Promise<{ ok: boolean; conversationId: string; model: ModelSelection }> {

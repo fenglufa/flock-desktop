@@ -178,6 +178,26 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // user-questions：Agent 询问用户做决策（ask_user_question）——未决决策列表 + 提交答案。
+  if (rest.length === 1 && rest[0] === 'user-questions') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.listPendingQuestions !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    writeJson(res, 200, { ok: true, questions: rt.listPendingQuestions() })
+    return
+  }
+  if (rest.length === 2 && rest[0] === 'user-questions') {
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.resolveQuestion !== 'function') { writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } }); return }
+    if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const r = rt.resolveQuestion(rest[1], body.answers)
+    r.ok ? writeJson(res, 200, { ok: true, questionId: rest[1] }) : writeJson(res, 404, { ok: false, error: { code: r.reason ?? 'not-found' } })
+    return
+  }
+
   // catalog/skills：列出可用技能（供 / 菜单“技能”分组）
   if (rest.length === 2 && rest[0] === 'catalog' && rest[1] === 'skills') {
     const rt = ctx.get('flockRuntime')
