@@ -237,6 +237,29 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // conversations/:id/workspace：更新会话工作目录（“选择项目”后应用到当前会话）。
+  if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'workspace') {
+    const id = rest[1]
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (method !== 'POST') {
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    const body = await readJsonBody(req)
+    const workspace = String(body.workspace ?? '').trim()
+    if (!workspace) {
+      writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'workspace required' } })
+      return
+    }
+    store.setWorkspace(id, workspace)
+    writeJson(res, 200, { ok: true, conversationId: id, workspace })
+    return
+  }
+
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'messages') {
     const id = rest[1]
     const conv = store.getConversation(id)
@@ -407,6 +430,7 @@ export function apply(ctx) {
     setConversationSessionId: (id, dshSessionId) =>
       store.setConversationSessionId(id, dshSessionId),
     setConversationStatus: (id, status) => store.setConversationStatus(id, status),
+    setWorkspace: (id, workspace) => store.setWorkspace(id, workspace),
     renameConversation: (id, title) => store.renameConversation(id, title),
   }
   ctx.provide('flockStore', flockStore)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
@@ -7,6 +7,7 @@ import {
   listConversations,
   createConversation,
   renameConversation,
+  setConversationWorkspace,
   listMessages,
   sendMessageStreaming,
   fetchConfig,
@@ -35,6 +36,16 @@ import {
 } from "./api";
 
 const runtime = useRuntimeStatus();
+const chatEl = ref<HTMLElement | null>(null);
+
+/** 把消息区滚动到底部（发送、流式增量、加载历史后调用），让最新内容始终可见。 */
+function scrollChatToBottom() {
+  if (!chatEl.value) return;
+  // .chat 的滚动容器是父级 .content（overflow:auto）；滚动它并尽量对齐 chat 底部。
+  const wrap = chatEl.value.parentElement;
+  const scroller = wrap && wrap.classList.contains("content") ? wrap : chatEl.value;
+  scroller.scrollTop = scroller.scrollHeight;
+}
 
 const mode = ref<NavMode>("inbox");
 const inboxStarted = ref(false);
@@ -49,22 +60,27 @@ const activeConvId = ref<string | null>(null);
 const msgs = ref<FlockMessage[]>([]);
 const streaming = ref(false);
 const streamingText = ref("");
-// —— Agent 过程步骤条：等待期间展示「在干活」（bash · read · think · 注入上下文…）——
-const procSteps = ref<{ key: string; label: string; state: "run" | "done" }[]>([]);
-/** Agent 待办清单（todo/write 整表快照）。 */
+// —— Agent 待办清单（todo/write 整表快照）——
 const todoList = ref<{ content: string; status: string }[]>([]);
-function applyProc(p: { type: string; name?: string; callId?: string; step?: number; turn?: number; hasContent?: boolean; bytes?: number; todos?: { content: string; status: string }[] }) {
-  if (p.type === "tool/call") {
-    const raw = p.name || "tool";
-    const label = raw.replace(/^dsh-tool-/, "").replace(/^dsh-/, "");
-    procSteps.value.push({ key: p.callId || `t${Date.now()}`, label, state: "run" });
-  } else if (p.type === "tool/result" && p.callId) {
-    const c = procSteps.value.find((s) => s.key === p.callId);
-    if (c) c.state = "done";
-  } else if (p.type === "request/context") {
-    procSteps.value.push({ key: `ctx${Date.now()}`, label: "注入上下文", state: "done" });
-  } else if (p.type === "todo/write" && Array.isArray(p.todos)) {
+/** todo 卡片是否展开（默认折叠，底部显示一行摘要 + 计数）。 */
+const todoExpanded = ref(false);
+/** 各类状态任务计数，供折叠标题展示：如「任务 1完成 1进行 3等待」。
+ *   todo 状态取 event 里的 status（pending/in_progress/completed）。 */
+const todoCounts = computed(() => {
+  const c = { done: 0, run: 0, wait: 0, other: 0 };
+  for (const t of todoList.value) {
+    if (t.status === "completed") c.done++;
+    else if (t.status === "in_progress") c.run++;
+    else if (t.status === "pending") c.wait++;
+    else c.other++;
+  }
+  return c;
+});
+// Agent 回复时在头像/名下方显示的“正在思考中…”状态；仅流式回复那一条展示。
+function applyProc(p: { type: string; todos?: { content: string; status: string }[] }) {
+  if (p.type === "todo/write" && Array.isArray(p.todos)) {
     todoList.value = p.todos.slice(0, 40);
+    todoExpanded.value = false; // 每轮新 todo 快照默认折叠展示
   }
 }
 
@@ -235,8 +251,8 @@ function pickCommand(cmd: FlockCommand) {
 
 // @：光标/输入以 @ 开头 → 列出会话 + 当前工作目录下的文件/文件夹，选中插入
 type AtCandidate =
-  | { kind: "session"; label: string; sub: string }
-  | { kind: "file" | "folder"; label: string; sub: string };
+  | { kind: "session"; label: string; sub: string; fullPath?: string }
+  | { kind: "file" | "folder"; label: string; sub: string; fullPath?: string };
 const atOpen = ref(false);
 const atItems = ref<AtCandidate[]>([]);
 const atFiltered = ref<AtCandidate[]>([]);
@@ -261,7 +277,7 @@ async function openAtMenu(filter: string) {
       const r = await fetchDir(dir);
       if (r.ok && r.items.length) {
         for (const f of r.items) {
-          cands.push({ kind: f.kind, label: f.name, sub: f.kind });
+          cands.push({ kind: f.kind, label: f.name, sub: f.kind, fullPath: f.path });
         }
       }
     } catch {
@@ -278,7 +294,8 @@ async function openAtMenu(filter: string) {
 
 function pickAt(c: AtCandidate) {
   setActiveInput(`@${c.label} `);
-  refChips.value.push({ kind: c.kind, label: `@${c.label}` });
+  // 记录文件/文件夹的完整路径，发送时让 Agent 直接定位，避免依赖 session cwd。
+  refChips.value.push({ kind: c.kind, label: `@${c.label}`, fullPath: c.fullPath });
   atOpen.value = false;
   commandOpen.value = false;
   rebuildComposerHtml();
@@ -286,7 +303,7 @@ function pickAt(c: AtCandidate) {
 }
 
 /** 已选引用（@文件/会话、/命令/技能）：在输入框内联渲染为蓝色 token。 */
-const refChips = ref<{ kind: string; label: string }[]>([]);
+const refChips = ref<{ kind: string; label: string; fullPath?: string }[]>([]);
 /** @ 候选分组：文件/文件夹 在上，会话 在下。 */
 const atFileFiltered = computed(() => atFiltered.value.filter((c) => c.kind !== "session"));
 const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind === "session"));
@@ -428,6 +445,16 @@ async function pickProjectDir() {
       if (!workspacesList.value.some((w) => w.path === dir)) {
         workspacesList.value.unshift({ id: `local-${Date.now()}`, title: dir.split(/[\\/]/).pop() || dir, path: dir });
       }
+      // 把所选工作区应用到当前已打开的会话：更新会话 itself + 本地列表，让@引用与 Agent cwd 一致。
+      const conv = conversations.value.find((c) => c.id === activeConvId.value);
+      if (conv && conv.workspace !== dir) {
+        conv.workspace = dir;
+        try {
+          await setConversationWorkspace(conv.id, dir);
+        } catch (e) {
+          console.error("apply workspace to conversation failed:", e);
+        }
+      }
     }
   } catch (e) {
     console.error("pick_directory failed:", e);
@@ -544,6 +571,19 @@ async function sendInboxText(content: string) {
     inboxStarted.value = true;
     sessionTitle.value = conv.title || "新会话";
 
+    // 兜底：确保会话工作区与当前所选工作区一致（新建时创建带；已有时若偏离则后端同步）。
+    // 让 @ 引用和 Agent 工具的 cwd 都基于用户选的工作区，避免回落到默认 Flock/workspace。
+    if (homeWorkspace.value && conv.workspace !== homeWorkspace.value) {
+      const prev = conv.workspace;
+      conv.workspace = homeWorkspace.value;
+      try {
+        await setConversationWorkspace(conv.id, homeWorkspace.value);
+      } catch (e) {
+        conv.workspace = prev; // 后端未同步成功则还原本地值
+        console.error("sync conversation workspace failed:", e);
+      }
+    }
+
     // 新建会话时，把空态页选的模型/推理/权限应用到该会话。
     if (isNew) {
       try {
@@ -578,7 +618,6 @@ async function sendInboxText(content: string) {
     msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
     streaming.value = true;
     streamingText.value = "";
-    procSteps.value = [];
     todoList.value = [];
     const lastConv = conv;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
@@ -622,15 +661,24 @@ async function sendInboxText(content: string) {
 
 function startInbox(text?: string) {
   const q = text || homeInput.value.trim() || "你好";
+  // 空态首页同样把 @ 引用文件的完整路径随消息告知 Agent。
+  const refPaths = refChips.value
+    .filter((r) => r.fullPath)
+    .map((r) => r.fullPath as string);
   homeInput.value = "";
   refChips.value = [];
   if (editorEls.home) editorEls.home.innerHTML = "";
-  void sendInboxText(q);
+  void sendInboxText(q + (refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : ""));
 }
 
 function sendMessage() {
   const t = composerInput.value.trim();
   if (!t) return;
+  // 收集本次 @ 引用文件的完整路径，随消息告知 Agent（@ token 里只显示文件名，
+  // 这里把真实绝对路径附加进去，让 Agent 不必依赖 session cwd 猜测位置）。
+  const refPaths = refChips.value
+    .filter((r) => r.fullPath)
+    .map((r) => r.fullPath as string);
   composerInput.value = "";
   refChips.value = [];
   if (editorEls.composer) editorEls.composer.innerHTML = "";
@@ -638,8 +686,9 @@ function sendMessage() {
   const attachText = attachments.value.length
     ? `\n\n[附件: ${attachments.value.map((a) => a.name).join(", ")}]`
     : "";
+  const refText = refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : "";
   attachments.value = [];
-  if (mode.value === "inbox") void sendInboxText(t + attachText);
+  if (mode.value === "inbox") void sendInboxText(t + attachText + refText);
   // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
 }
 
@@ -723,6 +772,16 @@ watch(
     // 会话变化或后端 run 结束后，刷新会话列表（标题/状态）。
     void refreshConversations();
   },
+);
+
+// —— Bug4：发送/回复时消息区自动滚动到底部，避免输入内容看不见、回复超框不跟随 ——
+watch(
+  () => [msgs.value, streamingText.value, streaming.value],
+  () => {
+    void nextTick(scrollChatToBottom);
+  },
+  // streamingText 是字符串但每次 delta 重建；deep 确保 msgs 数组 push 触发。
+  { deep: true, flush: "post" },
 );
 </script>
 
@@ -938,21 +997,6 @@ watch(
 
         <!-- 对话视图（消息时间线） -->
         <div v-else class="chat" ref="chatEl">
-          <!-- Agent 过程步骤条：等待期间展示「在干活」（bash · read · think · 注入上下文…） -->
-          <div v-if="procSteps.length" class="proc-bar">
-            <span v-for="(s, i) in procSteps" :key="i" class="proc-chip" :class="s.state">
-              <span v-if="s.state === 'run'" class="proc-spin"></span>
-              {{ s.label }}
-            </span>
-          </div>
-          <!-- Agent 待办清单 -->
-          <div v-if="todoList.length" class="todo-card">
-            <div class="todo-title">待办</div>
-            <label v-for="(t, i) in todoList" :key="i" class="todo-item" :class="t.status">
-              <input type="checkbox" :checked="t.status === 'completed'" disabled />
-              <span>{{ t.content }}</span>
-            </label>
-          </div>
           <!-- inbox：真实后端消息 + 流式增量 -->
           <template v-if="mode === 'inbox'">
             <div
@@ -964,6 +1008,11 @@ watch(
               <div class="ma">{{ m.role === "user" ? "你" : "FL" }}</div>
               <div>
                 <div class="meta"><strong>{{ m.role === "user" ? "你" : "Flock" }}</strong> · 默认助手</div>
+                <!-- Agent 流式回复中：在头像/名字下方显示“正在思考中…”动效 -->
+                <div v-if="m.id === '__streaming__'" class="thinking">
+                  <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+                  <em>正在思考中…</em>
+                </div>
                 <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
               </div>
             </div>
@@ -978,6 +1027,32 @@ watch(
         v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge"
         class="composer"
       >
+        <!-- Agent 待办清单：输入框上方；默认折叠摘要，点击展开详情 -->
+        <div v-if="todoList.length" class="todo-card">
+          <button
+            type="button"
+            class="todo-toggle"
+            :class="{ open: todoExpanded }"
+            @click="todoExpanded = !todoExpanded"
+          >
+            <span class="todo-summary">
+              任务
+              <span v-if="todoCounts.done" class="cnt done">{{ todoCounts.done }} 完成</span>
+              <span v-if="todoCounts.run" class="cnt run">{{ todoCounts.run }} 进行</span>
+              <span v-if="todoCounts.wait" class="cnt wait">{{ todoCounts.wait }} 等待</span>
+              <span v-if="todoCounts.other" class="cnt wait">{{ todoCounts.other }}</span>
+            </span>
+            <span class="todo-caret">{{ todoExpanded ? "▾" : "▸" }}</span>
+          </button>
+          <div v-if="todoExpanded" class="todo-list">
+            <div v-for="(t, i) in todoList" :key="i" class="todo-item" :class="t.status">
+              <span v-if="t.status === 'completed'" class="st done">✓</span>
+              <span v-else-if="t.status === 'in_progress'" class="st run"><span class="spin"></span></span>
+              <span v-else class="st wait"><span class="dash"></span></span>
+              <span class="txt">{{ t.content }}</span>
+            </div>
+          </div>
+        </div>
         <div class="box">
           <div v-if="commandOpen" class="cmd-menu">
             <template v-if="commandFiltered.length">
@@ -1233,17 +1308,38 @@ watch(
 .knowledge .k-title { color: var(--text); margin-bottom: 10px; }
 
 .chat { display: flex; flex-direction: column; }
-.proc-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.proc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 99px; font-size: 12px; color: var(--muted); border: 1px solid var(--border); background: var(--bg-elev); }
-.proc-chip.run { color: #9db4ff; border-color: rgba(108,140,255,.5); background: rgba(108,140,255,.12); }
-.proc-chip.done { color: var(--green); }
-.proc-spin { width: 10px; height: 10px; border: 2px solid rgba(108,140,255,.4); border-top-color: #6c8cff; border-radius: 50%; animation: procSpin .8s linear infinite; }
-@keyframes procSpin { to { transform: rotate(360deg); } }
-.todo-card { margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); font-size: 13px; }
-.todo-title { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
-.todo-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; color: var(--text); }
-.todo-item.completed { color: var(--muted); text-decoration: line-through; }
-.todo-item input[type="checkbox"] { accent-color: var(--accent); }
+
+/* —— Agent 回复中的“正在思考中…”动效 —— */
+.thinking { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; min-height: 16px; margin-bottom: 4px; }
+.thinking em { font-style: normal; }
+.thinking .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: thinkDot 1.2s infinite ease-in-out; }
+.thinking .dot:nth-child(2) { animation-delay: .2s; }
+.thinking .dot:nth-child(3) { animation-delay: .4s; }
+@keyframes thinkDot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+
+/* —— Agent 待办清单 · 输入框上方折叠卡片 —— */
+.todo-card { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); overflow: hidden; }
+.todo-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: transparent; color: var(--text); padding: 8px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+.todo-toggle:hover { background: rgba(255,255,255,.03); }
+.todo-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
+.cnt { font-weight: 600; }
+.cnt.done { color: var(--green); }
+.cnt.run { color: var(--accent); }
+.cnt.wait { color: var(--muted); }
+.todo-caret { color: var(--muted); font-size: 11px; }
+.todo-list { border-top: 1px solid var(--border); padding: 6px 12px 8px; }
+.todo-item { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--text); font-size: 13px; }
+.todo-item .st { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; font-size: 11px; }
+.todo-item .st.done { color: var(--green); font-size: 12px; }
+.todo-item .st.run { color: transparent; }
+.todo-item .st.wait { color: var(--muted); font-size: 12px; }
+.todo-item .st .spin { width: 11px; height: 11px; border: 2px solid rgba(108,140,255,.4); border-top-color: var(--accent); border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.todo-item .st .dash { width: 11px; height: 11px; border: 2px dashed var(--muted); border-radius: 50%; display: inline-block; }
+.todo-item .txt { line-height: 1.4; }
+.todo-item.completed .txt { color: var(--muted); text-decoration: line-through; }
+.todo-item.in_progress .txt { color: var(--text); }
+
 .approval-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 100; }
 .approval-card { width: 420px; max-width: 90vw; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
 .approval-title { font-size: 14px; font-weight: 700; margin-bottom: 12px; color: var(--text); }

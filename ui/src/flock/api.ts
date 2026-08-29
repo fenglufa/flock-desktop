@@ -92,6 +92,16 @@ export function renameConversation(
   });
 }
 
+export function setConversationWorkspace(
+  conversationId: string,
+  workspace: string,
+): Promise<{ ok: boolean; conversationId: string; workspace: string }> {
+  return json(`/flock/v1/conversations/${conversationId}/workspace`, {
+    method: "POST",
+    body: JSON.stringify({ workspace }),
+  });
+}
+
 export function listMessages(
   conversationId: string,
 ): Promise<{ ok: boolean; conversationId: string; messages: FlockMessage[] }> {

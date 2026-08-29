@@ -129,6 +129,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
         .run(title, now(), id)
     },
 
+    /** 更新会话工作目录（跨工具）。 */
+    setWorkspace(id, workspace) {
+      db.prepare('UPDATE conversations SET workspace = ?, updated_at = ? WHERE id = ?')
+        .run(workspace ?? null, now(), id)
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
