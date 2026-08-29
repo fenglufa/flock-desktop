@@ -97,6 +97,28 @@ npm init -y && npm install "$(cat ../../scripts/pin-dsh-version.txt)" && cd ../.
 
 关闭窗口隐藏到托盘；托盘「退出」或菜单「退出」会停止 Runtime 并退出应用。
 
+## 重置用户数据（清空会话 / 重新开始）
+
+当会话数据异常（如 `id collision`、状态混乱）想"全新开始"时，快速清空用户数据并保留配置：
+
+```sh
+bash scripts/reset-user-data.sh
+```
+
+脚本会**删除**（重置后从空开始）：
+
+- `flock.sqlite`（会话列表与消息历史）
+- `$DSH_HOME/sessions`（各会话的 DSH 持久化日志——`id collision` 的来源）
+- `logs/`、`runtime.json`、`workspace/*`
+
+**保留**（不会删）：`$DSH_HOME/.credentials.yaml`（DeepSeek API Key，删了 DSH 拒绝启动）与 `$DSH_HOME/profiles/flock`（flock 插件配置）。执行前需输入 `y` 确认。
+
+之后重新开始：
+
+```sh
+npm run dev
+```
+
 ## 项目结构
 
 ```
@@ -111,7 +133,7 @@ src-tauri/              Tauri v2 应用（Rust）
   src/supervisor.rs     状态机（启动 / 重启 / 熔断 / 停止）
   src/commands.rs       Tauri 命令（runtime_status / retry / set_api_key / …）
 ui-splash/              启动页（纯静态，无打包器）
-scripts/                bundle-runtime.sh / gen-icon.py / pin-dsh-version.txt
+scripts/                bundle-runtime.sh / gen-icon.py / pin-dsh-version.txt / dev-restart-dsh.sh / reset-user-data.sh
 resources/runtime/      构建产物（node + dsh，不进 git）
 ```
 
