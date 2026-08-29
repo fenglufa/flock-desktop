@@ -70,6 +70,7 @@ function readableUserText(raw) {
     .replace(/@\[([^\]\\]*(?:\\.[^\]\\]*)*)\]\(dsh-session:[^)]*\)/g, '@$1')
     .replace(/\n*\[引用文件:[^\n]*\]/g, '')
     .replace(/\n*\[附件文件:[^\n]*\]/g, '')
+    .replace(/\u200B/g, '')
     .trim()
 }
 

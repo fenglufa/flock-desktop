@@ -613,8 +613,9 @@ async function onPickFile(e: Event) {
         console.error("upload attachment failed:", err);
       }
       attachments.value.push({ name: f.name, token, path });
-      // 把附件标记插入“当前可见输入框”末尾；标记后跟一个空格，供光标可编辑落点（避免光标渲染到输入框外）
-      const mark = `[附件:${f.name}] `;
+      // 把附件标记插入“当前可见输入框”末尾；标记后跟一个零宽空格 \u200B 作为常驻光标锚点
+      // （避免 contenteditable 中 token 成为“行内最后无后继”元素导致光标渲染到框外）。
+      const mark = `[附件:${f.name}]\u200B`;
       if (onHome) homeInput.value += mark;
       else composerInput.value += mark;
     }
@@ -637,7 +638,7 @@ function removeAttachment(i: number, which?: "composer" | "home") {
   const a = attachments.value[i];
   // 同步移除输入内容中的对应附件标记
   if (a) {
-    const mark = `[附件:${a.name}] `;
+    const mark = `[附件:${a.name}]\u200B`;
     const t = which ?? inputSrc.value;
     if (t === "home") homeInput.value = homeInput.value.split(mark).join("");
     else composerInput.value = composerInput.value.split(mark).join("");
@@ -667,19 +668,10 @@ function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
   const range = sel.getRangeAt(0);
   const node = range.startContainer;
   let tok = attachTokenOfNode(node);
-  // 退格：① 光标在紧贴 token 之后（offset 0，token 是前一兄弟）；② token 后的“尾随空格”即将被删尽
-  //       （光标在末尾、该空格文本无后继、其前是 token）——两种情况都直接整体删 token，避免“删空格后光标跳框外”。
+  // 退格：光标前一个兄弟是 attach-token 即为附件（token 后跟常驻占位），整体删除（不单独删占位避免光标跳框外）。
   if (!tok && e.key === "Backspace") {
-    let host: Node = node;
-    if (host.nodeType !== 1) host = host.parentElement as Node;
-    const prev = (host as HTMLElement).previousSibling;
-    const onlySpaceAhead = e.key === "Backspace"
-      && node.nodeType === 3
-      && range.startOffset === (node as Text).length
-      && (host as HTMLElement).nextSibling === null;
-    if (attachTokenOfNode(prev) && (range.startOffset === 0 || onlySpaceAhead)) {
-      tok = attachTokenOfNode(prev);
-    }
+    let host = (node.nodeType === 1 ? node : node.parentElement) as HTMLElement | null;
+    tok = attachTokenOfNode(host && host.previousSibling);
   }
   // 删除键且光标紧贴 token 之前
   if (!tok && e.key === "Delete" && node.nodeType === 1) {
@@ -1122,9 +1114,9 @@ function buildSendContent(raw: string): string {
   if (attachPaths.length) out += `\n\n[附件文件: ${attachPaths.join(", ")}]`;
   return out;
 }
-/** 界面/历史展示的可读文本：仅保留用户输入原文（不注入 mention ID、无引用/附件路径行）。 */
+/** 界面/历史展示的可读文本：仅保留用户输入原文（去除零宽占位、不注入 mention ID、无引用/附件路径行）。 */
 function stripSendExtras(raw: string): string {
-  return raw;
+  return raw.replace(/\u200B/g, "");
 }
 
 function newItem() {
