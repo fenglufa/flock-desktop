@@ -379,7 +379,6 @@ async function handleV1(ctx, store, req, res) {
         sse({ type: 'message_start', conversationId: id, userMessageId: userMsg.id })
         const done = (err) => {
           if (err) {
-            console.error(`[flock][dbg][app] stream error: ${err.message ?? err}\n${err.stack ?? ''}`)
             sse({ type: 'error', message: err.message ?? String(err), conversationId: id })
           } else {
             sse({ type: 'message_end', conversationId: id })

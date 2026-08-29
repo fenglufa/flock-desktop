@@ -422,7 +422,6 @@ export function apply(ctx) {
     // （followup / 持久化写入）才炸 id collision。所以必须在 create 前主动查 sessionPersistence：
     // 磁盘已有 → resume 恢复；否则 create 新建。避免 create OK 后又报 id collision。
     if (!sessionId) sessionId = conv.id
-    console.error(`[flock][dbg] ensureSession conv=${conv.id} sessionId=${sessionId}`)
     let handle
 
     // ① 主动判断磁盘是否已持久化该 sessionId
@@ -432,32 +431,26 @@ export function apply(ctx) {
       if (persistence && typeof persistence.list === 'function') {
         const headers = await persistence.list()
         persisted = Array.isArray(headers) && headers.some((h) => h && h.id === sessionId)
-        console.error(`[flock][dbg] persistence.list len=${Array.isArray(headers) ? headers.length : '?'} persisted(${sessionId})=${persisted}`)
-      } else {
-        console.error(`[flock][dbg] sessionPersistence unavailable (${!!persistence})`)
       }
-    } catch (e) {
-      console.error(`[flock][dbg] persistence.list threw ${e?.message ?? e}`)
+    } catch {
       persisted = false
     }
 
     // ② 磁盘已持久化 → resume 恢复（保留上下文），超时/失败则 create 兜底
     if (persisted) {
-      console.error(`[flock][dbg] persisted "${sessionId}" -> resume`)
       try {
         handle = await Promise.race([
           ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: agentOptions(), ...(setup ? { setup } : {}) }),
           new Promise((_, rej) => setTimeout(() => rej(new Error('resume timeout')), 10000)),
         ])
-        if (handle) console.error(`[flock][dbg] resume "${sessionId}" OK`)
       } catch (resumeErr) {
-        console.error(`[flock][dbg] resume "${sessionId}" FAILED: ${resumeErr?.message ?? resumeErr}`)
+        // resume 不适用（cwd/preset 不匹配、replay 失败、超时等）→ 放弃，走 create 兜底
+        ctx.logger?.warn?.(`[flock-runtime] resume "${sessionId}" failed: ${String(resumeErr?.message ?? resumeErr).slice(0, 80)}`)
       }
     }
 
     // ③ create 兜底（无持久化，或 resume 失败/超时）：新建干净会话
     if (!handle) {
-      console.error(`[flock][dbg] create fresh (persisted=${persisted}) sessionId=${sessionId}`)
       let attempts = 0
       for (;;) {
         try {
@@ -470,14 +463,11 @@ export function apply(ctx) {
             agentOptions: agentOptions(),
             ...(setup ? { setup } : {}),
           })
-          console.error(`[flock][dbg] create OK sessionId=${sessionId}`)
           break
         } catch (err) {
-          const msg = String(err?.message ?? err)
-          console.error(`[flock][dbg] create "${sessionId}" FAILED: ${msg}\n${err?.stack ?? ''}`)
           if (++attempts > 3) throw err
           sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
-          console.error(`[flock][dbg] retry new sessionId=${sessionId}`)
+          ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" unavailable (${String(err?.message ?? err).slice(0, 60)}), retrying with ${sessionId}`)
         }
       }
     }
