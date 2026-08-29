@@ -255,6 +255,18 @@ export function fetchDir(dir: string): Promise<{ ok: boolean; dir: string; items
   return json(`/flock/v1/fs/list?dir=${encodeURIComponent(dir)}`);
 }
 
+/** 把附件（base64）上传落盘到会话工作区，返回服务器路径。 */
+export function uploadAttachment(
+  conversationId: string,
+  name: string,
+  data: string,
+): Promise<{ ok: boolean; path: string; name: string }> {
+  return json(`/flock/v1/uploads`, {
+    method: "POST",
+    body: JSON.stringify({ conversationId, name, data }),
+  });
+}
+
 export interface FlockCommand {
   name: string;
   description: string;

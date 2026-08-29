@@ -23,6 +23,7 @@ import {
   fetchSkills,
   type SkillInfo,
   fetchDir,
+  uploadAttachment,
   fetchPendingApprovals,
   decideApproval,
   type PendingApproval,
@@ -578,34 +579,51 @@ function closeCommandMenu() {
   atOpen.value = false;
 }
 
-// ＋号：附加文件（把文件名 / 附件 token 插入输入内容，随消息发送；完整上传后续）
+// ＋号：附加文件（上传真实文件到会话工作区，输入框内显示附件 chip，随消息把真实路径告知 Agent）
 const fileInput = ref<HTMLInputElement | null>(null);
-const attachments = ref<{ name: string; token: string }[]>([]);
+const attachments = ref<{ name: string; token: string; path?: string }[]>([]);
 
 function openFilePicker() {
   fileInput.value?.click();
 }
 
-function onPickFile(e: Event) {
+async function onPickFile(e: Event) {
   const input = e.target as HTMLInputElement;
   const files = input.files;
   if (files && files.length) {
+    // 空态（新建会话）输入框是 home；否则 composer。
+    const onHome = mode.value === "inbox" && !inboxStarted.value;
     let added = 0;
-    for (const f of files) {
+    for (const f of Array.from(files)) {
       const token = `att-${Date.now().toString(36)}-${attachments.value.length}-${added++}`;
-      attachments.value.push({ name: f.name, token });
-      // 把附件标记插入到“当前活动输入框”末尾（跟随已输入内容之后），在输入框内渲染成 chip。
-      const mark = `[附件:${f.name}]`;
-      if (inputSrc.value === "home") {
-        homeInput.value += mark;
-      } else {
-        composerInput.value += mark;
+      // 读取文件内容(base64) → 上传落盘到会话工作区
+      let path = "";
+      try {
+        const b64 = await fileToBase64(f);
+        const r = await uploadAttachment(activeConvId.value ?? "", f.name, b64);
+        if (r.ok) path = r.path;
+      } catch (err) {
+        console.error("upload attachment failed:", err);
       }
+      attachments.value.push({ name: f.name, token, path });
+      // 把附件标记插入“当前可见输入框”末尾（跟随已输入内容之后）
+      const mark = `[附件:${f.name}]`;
+      if (onHome) homeInput.value += mark;
+      else composerInput.value += mark;
     }
     rebuildComposerHtml();
     rebuildHomeHtml();
   }
   input.value = "";
+}
+
+function fileToBase64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(f);
+  });
 }
 
 function removeAttachment(i: number, which?: "composer" | "home") {
@@ -1049,14 +1067,16 @@ function sendMessage() {
   // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
 }
 
-/** 组装“发给后端”的文本：@会话替换为 mention、@文件附完整路径（供 Agent 精确引用）。 */
+/** 组装“发给后端”的文本：@会话→mention、@文件附完整路径、附件附真实落盘路径（供 Agent 精确引用真实文件）。 */
 function buildSendContent(raw: string): string {
   const refPaths = refChips.value.filter((r) => r.fullPath).map((r) => r.fullPath as string);
+  const attachPaths = attachments.value.filter((a) => a.path).map((a) => a.path as string);
   let out = appendSessionMentions(raw);
   if (refPaths.length) out += `\n\n[引用文件: ${refPaths.join(", ")}]`;
+  if (attachPaths.length) out += `\n\n[附件文件: ${attachPaths.join(", ")}]`;
   return out;
 }
-/** 界面/历史展示的可读文本：仅保留用户输入原文（不注入 mention ID、无引用路径行）。 */
+/** 界面/历史展示的可读文本：仅保留用户输入原文（不注入 mention ID、无引用/附件路径行）。 */
 function stripSendExtras(raw: string): string {
   return raw;
 }

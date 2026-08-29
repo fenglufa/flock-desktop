@@ -15,6 +15,8 @@
  */
 
 import { openFlockDb, defaultDbPath } from './db.js'
+import { mkdir, writeFile, access } from 'node:fs/promises'
+import { resolve, join, extname } from 'node:path'
 
 export const name = 'flock-app'
 
@@ -67,6 +69,7 @@ function readableUserText(raw) {
   return raw
     .replace(/@\[([^\]\\]*(?:\\.[^\]\\]*)*)\]\(dsh-session:[^)]*\)/g, '@$1')
     .replace(/\n*\[引用文件:[^\n]*\]/g, '')
+    .replace(/\n*\[附件文件:[^\n]*\]/g, '')
     .trim()
 }
 
@@ -89,6 +92,40 @@ async function handleV1(ctx, store, req, res) {
 
   if (rest.length === 0 || (rest.length === 1 && rest[0] === 'health')) {
     writeJson(res, 200, { ok: true, service: 'flock-app' })
+    return
+  }
+
+  // uploads：把用户所选附件落盘到会话工作区（供 Agent 读取真实文件，而非仅文件名文本）。
+  if (rest.length === 1 && rest[0] === 'uploads') {
+    if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const name = String(body.name ?? '').trim().replace(/[\\/]+/g, '_') || 'file'
+    const data = String(body.data ?? '')
+    const cid = String(body.conversationId ?? '')
+    if (!data) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'data required' } }); return }
+    try {
+      // 落盘目录：会话工作区（Agent 的 cwd）；未设工作区则用默认 Flock workspace。
+      const conv = cid ? store.getConversation(cid) : undefined
+      const ws = (conv && conv.workspace) || (process.env.DSH_HOME ? resolve(process.env.DSH_HOME, '..', 'workspace') : '.')
+      const dir = join(ws, 'uploads')
+      await mkdir(dir, { recursive: true })
+      // base64 解码容忍 data URL / 纯 base64
+      let b64 = data
+      if (b64.includes(',')) b64 = b64.slice(b64.indexOf(',') + 1)
+      b64 = b64.replace(/\s+/g, '')
+      const buf = Buffer.from(b64, 'base64')
+      // 防重名：目标已存在则加序号，避免覆盖用户已有文件
+      const base = extname(name) ? name.slice(0, -extname(name).length) : name
+      const ext = extname(name)
+      let final = join(dir, name)
+      let i = 1
+      const exists = async (p) => { try { await access(p); return true } catch { return false } }
+      while (await exists(final)) { final = join(dir, `${base}-${i++}${ext}`) }
+      await writeFile(final, buf)
+      writeJson(res, 200, { ok: true, path: final, name: name })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'upload-failed', message: String(e) } })
+    }
     return
   }
 
