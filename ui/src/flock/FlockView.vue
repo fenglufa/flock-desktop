@@ -667,11 +667,19 @@ function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
   const range = sel.getRangeAt(0);
   const node = range.startContainer;
   let tok = attachTokenOfNode(node);
-  // 退格且光标在紧贴 token 之后（startOffset 0）：前一个兄弟是 token
-  if (!tok && e.key === "Backspace" && range.startOffset === 0) {
-    let prev: Node | null = node;
-    if (prev.nodeType !== 1) prev = prev.parentElement;
-    tok = attachTokenOfNode(prev && prev.previousSibling);
+  // 退格：① 光标在紧贴 token 之后（offset 0，token 是前一兄弟）；② token 后的“尾随空格”即将被删尽
+  //       （光标在末尾、该空格文本无后继、其前是 token）——两种情况都直接整体删 token，避免“删空格后光标跳框外”。
+  if (!tok && e.key === "Backspace") {
+    let host: Node = node;
+    if (host.nodeType !== 1) host = host.parentElement as Node;
+    const prev = (host as HTMLElement).previousSibling;
+    const onlySpaceAhead = e.key === "Backspace"
+      && node.nodeType === 3
+      && range.startOffset === (node as Text).length
+      && (host as HTMLElement).nextSibling === null;
+    if (attachTokenOfNode(prev) && (range.startOffset === 0 || onlySpaceAhead)) {
+      tok = attachTokenOfNode(prev);
+    }
   }
   // 删除键且光标紧贴 token 之前
   if (!tok && e.key === "Delete" && node.nodeType === 1) {
