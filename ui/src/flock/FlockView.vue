@@ -488,11 +488,6 @@ function renderRefs(plain: string): string {
   // contenteditable 会把纯文本行内的普通空格折叠/隐藏，选中后空格不可见，直到再次聚焦才补显。
   // 将普通空格转成 &nbsp;（显示为可见空格），纯文本仍为普通空格不影响发送。
   let html = escapeHtml(plain).replace(/ /g, "&nbsp;");
-  // 附件标记 [附件:name] → 内联 chip（显示在输入框内，跟随输入位置；不可编辑，光标进不去，输入在 token 外继续）。
-  for (const a of attachments.value) {
-    const mark = escapeHtml(`[附件:${a.name}]`);
-    html = html.split(mark).join(`<span class="attach-token" contenteditable="false" data-token="${escapeHtml(a.token)}">${escapeHtml(a.name)}</span>`);
-  }
   for (const r of refChips.value) {
     const esc = escapeHtml(r.label);
     const i = html.indexOf(esc);
@@ -598,11 +593,7 @@ async function onPickFile(e: Event) {
   const input = e.target as HTMLInputElement;
   const files = input.files;
   if (files && files.length) {
-    // 空态（新建会话）输入框是 home；否则 composer。
-    const onHome = mode.value === "inbox" && !inboxStarted.value;
-    let added = 0;
     for (const f of Array.from(files)) {
-      const token = `att-${Date.now().toString(36)}-${attachments.value.length}-${added++}`;
       // 读取文件内容(base64) → 上传落盘到会话工作区
       let path = "";
       try {
@@ -612,15 +603,9 @@ async function onPickFile(e: Event) {
       } catch (err) {
         console.error("upload attachment failed:", err);
       }
-      attachments.value.push({ name: f.name, token, path });
-      // 把附件标记插入“当前可见输入框”末尾；标记后跟一个零宽空格 \u200B 作为常驻光标锚点
-      // （避免 contenteditable 中 token 成为“行内最后无后继”元素导致光标渲染到框外）。
-      const mark = `[附件:${f.name}]\u200B`;
-      if (onHome) homeInput.value += mark;
-      else composerInput.value += mark;
+      // 仅记录到 attachments（附件条渲染在输入框底部，独立于文本流），不写入输入文本
+      attachments.value.push({ name: f.name, token: `att-${Date.now().toString(36)}-${attachments.value.length}`, path });
     }
-    rebuildComposerHtml();
-    rebuildHomeHtml();
   }
   input.value = "";
 }
@@ -634,59 +619,16 @@ function fileToBase64(f: File): Promise<string> {
   });
 }
 
-function removeAttachment(i: number, which?: "composer" | "home") {
-  const a = attachments.value[i];
-  // 同步移除输入内容中的对应附件标记
-  if (a) {
-    const mark = `[附件:${a.name}]\u200B`;
-    const t = which ?? inputSrc.value;
-    if (t === "home") homeInput.value = homeInput.value.split(mark).join("");
-    else composerInput.value = composerInput.value.split(mark).join("");
-  }
+function removeAttachment(i: number) {
   attachments.value.splice(i, 1);
-  rebuildComposerHtml();
-  rebuildHomeHtml();
 }
-/** 返回节点所属的 attach-token 元素（节点本身或祖先带 [data-token]）。 */
-function attachTokenOfNode(n: Node | null): HTMLElement | null {
-  if (!n) return null;
-  const el = n.nodeType === 1 ? (n as HTMLElement) : (n.parentElement as HTMLElement | null);
-  if (!el || typeof el.closest !== "function") return null;
-  return el.closest("[data-token]") as HTMLElement | null;
-}
-/** 输入框按键：Enter 发送；Backspace/Delete 命中附件 token 时整体删除该附件（一次删除整个文件）。 */
+/** 输入框按键：Enter/发送；Backspace/Delete 由浏览器原生处理（附件已独立成底部条，不在文本流中）。 */
 function onEditorKeydown(which: "composer" | "home", e: KeyboardEvent) {
   if (e.key === "Enter") {
     e.preventDefault();
     if (which === "home") startInbox();
     else sendMessage();
-    return;
   }
-  if (e.key !== "Backspace" && e.key !== "Delete") return;
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
-  const range = sel.getRangeAt(0);
-  const node = range.startContainer;
-  let tok = attachTokenOfNode(node);
-  // 退格：光标前一个兄弟是 attach-token 即为附件（token 后跟常驻占位），整体删除（不单独删占位避免光标跳框外）。
-  if (!tok && e.key === "Backspace") {
-    let host = (node.nodeType === 1 ? node : node.parentElement) as HTMLElement | null;
-    tok = attachTokenOfNode(host && host.previousSibling);
-  }
-  // 删除键且光标紧贴 token 之前
-  if (!tok && e.key === "Delete" && node.nodeType === 1) {
-    tok = attachTokenOfNode((node as HTMLElement).nextSibling);
-  }
-  if (tok) {
-    e.preventDefault();
-    e.stopPropagation();
-    removeByToken(which, tok.getAttribute("data-token") || "");
-  }
-}
-/** 按附件 token 整体删除：移除输入框中的标记并清理 attachments。 */
-function removeByToken(which: "composer" | "home", token: string) {
-  const idx = attachments.value.findIndex((a) => a.token === token);
-  if (idx >= 0) removeAttachment(idx, which);
 }
 
 // 选择项目：弹系统文件夹选择器（Rust command + tauri dialog），把选中路径设为工作空间。
@@ -1091,10 +1033,10 @@ function stopGenerating() {
 
 function sendMessage() {
   const raw = composerInput.value.trim();
-  if (!raw) return;
+  if (!raw && !attachments.value.length) return;
   // refChips：@会话 → canonical mention（Agent 可解析注入）；@文件 → 完整路径（Agent 能读）。
   // 界面/历史展示用 readable（@标题 / @文件），不输出 mention ID 与引用路径行。
-  // 附件已作为 [附件:name] 标记内联在 raw 中（随输入框显示），发送内容即包含。
+  // 附件独立于文本（底部附件条），buildSendContent 会把其真实路径随消息告知 Agent。
   const sender = buildSendContent(raw);
   const display = stripSendExtras(raw);
   composerInput.value = "";
@@ -1338,6 +1280,13 @@ watch(
                 📁 {{ homeWorkspace ? homeWorkspace.split(/[\\/]/).pop() : "选择工作空间 ▾" }}
               </button>
               <div class="cta-editor home-editor" contenteditable="true" spellcheck="false" data-placeholder="向 Flock 提问，使用 @ 添加上下文，使用 / 选择命令或能力" :ref="(el) => (editorEls.home = el as HTMLElement | null)" @input="onEditorInput('home', ($event.currentTarget as HTMLElement).innerText)" @keydown="onEditorKeydown('home', $event)"></div>
+              <!-- 附件条：独立于文本流，显示已添加附件（光标不与附件交互，避免 contenteditable 光标问题） -->
+              <div v-if="attachments.length" class="attach-bar">
+                <span v-for="(a, i) in attachments" :key="a.token" class="attach-token">
+                  <span class="attach-name">{{ a.name }}</span>
+                  <button type="button" class="attach-del" title="移除附件" @click.stop="removeAttachment(i)">×</button>
+                </span>
+              </div>
               <div v-if="commandOpen || atOpen" class="home-menu">
                 <template v-if="commandOpen && commandFiltered.length">
                   <div class="menu-group-title">命令</div>
@@ -1579,6 +1528,13 @@ watch(
             @blur="closeCommandMenu"
             @keydown="onEditorKeydown('composer', $event)"
           ></div>
+          <!-- 附件条：独立于文本流，显示已添加附件（光标不与附件交互，避免 contenteditable 光标问题） -->
+          <div v-if="attachments.length" class="attach-bar">
+            <span v-for="(a, i) in attachments" :key="a.token" class="attach-token">
+              <span class="attach-name">{{ a.name }}</span>
+              <button type="button" class="attach-del" title="移除附件" @click.stop="removeAttachment(i)">×</button>
+            </span>
+          </div>
           <div class="box-bar">
             <button class="mini plus-mini" type="button" title="附加文件" @click="openFilePicker">＋</button>
             <select
@@ -1974,8 +1930,11 @@ watch(
 .go { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .plus { width: 44px; height: 44px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 12px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
 .file-input { display: none; }
-:deep(.attach-token) { display: inline-block; background: rgba(108,140,255,.16); color: #9db4ff; border-radius: 14px; padding: 2px 12px; font-size: 12.5px; margin: 0 3px; vertical-align: middle; white-space: nowrap; border: 1px solid rgba(108,140,255,.35); }
-:deep(.attach-token:hover) { background: rgba(108,140,255,.26); }
+.attach-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 2px; }
+.attach-token { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: rgba(108,140,255,.16); color: #9db4ff; border: 1px solid rgba(108,140,255,.35); border-radius: 14px; padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
+.attach-name { overflow: hidden; text-overflow: ellipsis; }
+.attach-del { border: 0; background: transparent; color: #9db4ff; cursor: pointer; font-size: 14px; line-height: 1; padding: 0; opacity: .7; }
+.attach-del:hover { opacity: 1; color: var(--rose); }
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }
