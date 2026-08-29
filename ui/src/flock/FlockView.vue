@@ -613,8 +613,8 @@ async function onPickFile(e: Event) {
         console.error("upload attachment failed:", err);
       }
       attachments.value.push({ name: f.name, token, path });
-      // 把附件标记插入“当前可见输入框”末尾（跟随已输入内容之后）
-      const mark = `[附件:${f.name}]`;
+      // 把附件标记插入“当前可见输入框”末尾；标记后跟一个空格，供光标可编辑落点（避免光标渲染到输入框外）
+      const mark = `[附件:${f.name}] `;
       if (onHome) homeInput.value += mark;
       else composerInput.value += mark;
     }
@@ -637,7 +637,7 @@ function removeAttachment(i: number, which?: "composer" | "home") {
   const a = attachments.value[i];
   // 同步移除输入内容中的对应附件标记
   if (a) {
-    const mark = `[附件:${a.name}]`;
+    const mark = `[附件:${a.name}] `;
     const t = which ?? inputSrc.value;
     if (t === "home") homeInput.value = homeInput.value.split(mark).join("");
     else composerInput.value = composerInput.value.split(mark).join("");
