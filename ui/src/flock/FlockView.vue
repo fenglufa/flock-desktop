@@ -488,10 +488,10 @@ function renderRefs(plain: string): string {
   // contenteditable 会把纯文本行内的普通空格折叠/隐藏，选中后空格不可见，直到再次聚焦才补显。
   // 将普通空格转成 &nbsp;（显示为可见空格），纯文本仍为普通空格不影响发送。
   let html = escapeHtml(plain).replace(/ /g, "&nbsp;");
-  // 附件标记 [附件:name] → 内联 chip（显示在输入框内，跟随输入位置）。
+  // 附件标记 [附件:name] → 内联 chip（显示在输入框内，跟随输入位置；不可编辑，光标进不去，输入在 token 外继续）。
   for (const a of attachments.value) {
     const mark = escapeHtml(`[附件:${a.name}]`);
-    html = html.split(mark).join(`<span class="attach-token" data-token="${escapeHtml(a.token)}">${escapeHtml(a.name)}</span>`);
+    html = html.split(mark).join(`<span class="attach-token" contenteditable="false" data-token="${escapeHtml(a.token)}">${escapeHtml(a.name)}</span>`);
   }
   for (const r of refChips.value) {
     const esc = escapeHtml(r.label);
