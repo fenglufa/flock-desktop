@@ -909,9 +909,12 @@ async function sendInboxText(content: string) {
       }
     });
   } catch (e) {
-    // 用户主动点击“停止”：不报失败，保留已回复内容（stopGenerating 已把 activeStreamConv 置 null）。
+    // 用户主动“停止”或“重复发送取代旧 fetch”/连接被中止都属于 AbortError：不是失败，
+    // 不显示“发送失败”（保留已回复内容）；仅其它真实异常才提示。
+    const isAbort = (e instanceof DOMException && e.name === "AbortError")
+      || (e instanceof Error && /aborted/i.test(e.message));
     const stopped = activeStreamConv.value === null || activeStreamConv.value !== sendConvId;
-    if (!stopped) {
+    if (!isAbort && !stopped) {
       // 真实失败仍要可见（写入“发起本次发送的会话”，不污染当前切走的会话）。
       (msgsByConv[sendConvId ?? ""] ??= []).push({
         id: `err-${Date.now()}`,

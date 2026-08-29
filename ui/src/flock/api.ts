@@ -134,17 +134,21 @@ export function listMessages(
 // 每个会话各自的流式中止控制器：不同会话可同时流式，互不 abort 其它会话的连接。
 const streamingAborts = new Map<string, AbortController>();
 /** 中止指定会话的流式回复（前端“停止”按钮）。 */
-export function stopMessageStream(conversationId: string) {
-  streamingAborts.get(conversationId)?.abort();
+export function stopMessageStream(conversationId: string, why = "stop") {
+  const c = streamingAborts.get(conversationId);
+  if (c) {
+    console.warn(`[flock] abort stream conv=${conversationId} why=${why}\n`, new Error("abort trace").stack);
+    c.abort();
+  }
 }
 export async function sendMessageStreaming(
   conversationId: string,
   content: string,
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
-  // 同一会话重复发送时先中止上一次；不影响其它会话的流式。
+  // 同一会话重复发送时先中止上一次（不影响其它会话）。
   streamingAborts.get(conversationId)?.abort();
-  const ctrl = streamingAborts.get(conversationId) ?? new AbortController();
+  const ctrl = new AbortController();
   streamingAborts.set(conversationId, ctrl);
   const res = await fetch(`${await baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
     method: "POST",
@@ -188,6 +192,8 @@ export async function sendMessageStreaming(
     }
   } finally {
     reader.releaseLock();
+    // 本次发送结束，移除该会话的 ctrl，避免下次发送复用已 abort / 已结束的 AbortController。
+    if (streamingAborts.get(conversationId) === ctrl) streamingAborts.delete(conversationId);
   }
 }
 
