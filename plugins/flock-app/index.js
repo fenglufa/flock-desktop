@@ -56,6 +56,21 @@ function readJsonBody(req) {
   })
 }
 
+/**
+ * 把前端发送给 DSH 的用户文本还原为用户可读的展示文本：
+ *   1) canonical mention `@[label](dsh-session:<id>)` → `@label`（去 ID，用户看得懂）
+ *   2) 去掉行尾 `[引用文件: <路径>]` 等内部附注（这些是给 Agent 的，不在界面/历史展示）
+ * 用于落库展示 & 历史读取；发送给 DSH 的仍是原样（mention/路径供 Agent 解析）。
+ */
+function readableUserText(raw) {
+  if (typeof raw !== 'string') return raw != null ? String(raw) : ''
+  return raw
+    .replace(/@\[([^\]\\]*(?:\\.[^\]\\]*)*)\]\(dsh-session:[^)]*\)/g, '@$1')
+    .replace(/\n*\[引用文件:[^\n]*\]/g, '')
+    .replace(/\n*\[附件:[^\n]*\]/g, '')
+    .trim()
+}
+
 /** `/flock/v1/...` 分发。ctx 供 POST messages 转发到 flock-runtime。 */
 async function handleV1(ctx, store, req, res) {
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -340,7 +355,8 @@ async function handleV1(ctx, store, req, res) {
       const body = await readJsonBody(req)
       const content = String(body.content ?? '').trim()
       // 先落一条 user 消息（无论模型是否可用，用户输入都是持久事实）。
-      const userMsg = store.addMessage(id, { role: 'user', content })
+      // 落库用可读文本（去 mention ID / 引用行），发送给 DSH 用原样 content（供 Agent 解析）。
+      const userMsg = store.addMessage(id, { role: 'user', content: readableUserText(content) })
       const rt = ctx.get('flockRuntime')
       const wantsSse = (req.headers.accept ?? '').includes('text/event-stream')
 

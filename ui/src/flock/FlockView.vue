@@ -807,7 +807,7 @@ async function confirmRename(id: string) {
 }
 
 /** 发送一条消息（真实后端 + SSE 流式）。 */
-async function sendInboxText(content: string) {
+async function sendInboxText(content: string, displayContent?: string) {
   // 记录本次发送的会话 id（函数作用域，catch/finally 也能读；避免错误写入切走的会话）。
   let sendConvId: string | null = null;
   try {
@@ -861,7 +861,7 @@ async function sendInboxText(content: string) {
 
     // 首条消息后把默认标题替换为消息前缀（避免列表一直显示“新会话”）。
     if (!conv.title || conv.title === "新会话") {
-      const t = content.trim().slice(0, 16);
+      const t = (displayContent ?? content).trim().slice(0, 16);
       if (t) {
         try {
           await renameConversation(conv.id, t);
@@ -874,7 +874,7 @@ async function sendInboxText(content: string) {
     }
 
     // 本地立即显示 user 消息（写入该会话的历史）
-    ;(msgsByConv[conv.id] ??= []).push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
+    ;(msgsByConv[conv.id] ??= []).push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content: displayContent ?? content, createdAt: Date.now() });
     activeStreamConv.value = conv.id;
     streamTextByConv[conv.id] = "";
     todoList.value = [];
@@ -938,16 +938,14 @@ async function sendInboxText(content: string) {
 }
 
 function startInbox(text?: string) {
-  let q = text || homeInput.value.trim() || "你好";
-  // 空态首页同样把 @ 引用文件的完整路径随消息告知 Agent；@会话替换为 canonical mention。
-  const refPaths = refChips.value
-    .filter((r) => r.fullPath)
-    .map((r) => r.fullPath as string);
-  q = appendSessionMentions(q);
+  const raw = text || homeInput.value.trim() || "你好";
+  // 与 composer 一致：发送版含 mention/引用路径给 Agent，展示版保持用户输入原文。
+  const sender = buildSendContent(raw);
+  const display = stripSendExtras(raw);
   homeInput.value = "";
   refChips.value = [];
   if (editorEls.home) editorEls.home.innerHTML = "";
-  void sendInboxText(q + (refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : ""));
+  void sendInboxText(sender, display);
 }
 
 /** 中止当前 Agent 执行：停止 SSE 流式 + 通知后端中止 run，并把状态复位。
@@ -977,24 +975,33 @@ function stopGenerating() {
 }
 
 function sendMessage() {
-  let t = composerInput.value.trim();
-  if (!t) return;
-  // 收集本次 @ 引用文件的完整路径，随消息告知 Agent；@会话 替换为 canonical mention。
-  const refPaths = refChips.value
-    .filter((r) => r.fullPath)
-    .map((r) => r.fullPath as string);
-  t = appendSessionMentions(t);
-  composerInput.value = "";
-  refChips.value = [];
-  if (editorEls.composer) editorEls.composer.innerHTML = "";
-  // 带附件名随消息发送（最小支持；完整上传后续）
-  const attachText = attachments.value.length
+  const raw = composerInput.value.trim();
+  if (!raw) return;
+  // refChips：@会话 → canonical mention（Agent 可解析注入）；@文件 → 完整路径（Agent 能读）。
+  // 界面/历史展示用 readable（@标题 / @文件），不输出 mention ID 与引用路径行。
+  const sender = buildSendContent(raw);
+  const display = stripSendExtras(raw);
+  const attach = attachments.value.length
     ? `\n\n[附件: ${attachments.value.map((a) => a.name).join(", ")}]`
     : "";
-  const refText = refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : "";
+  composerInput.value = "";
+  refChips.value = [];
   attachments.value = [];
-  if (mode.value === "inbox") void sendInboxText(t + attachText + refText);
+  if (editorEls.composer) editorEls.composer.innerHTML = "";
+  if (mode.value === "inbox") void sendInboxText(sender + attach, display + attach);
   // 其它视图（dms/channels 等）暂为 mock，不发起真实对话。
+}
+
+/** 组装“发给后端”的文本：@会话替换为 mention、@文件附完整路径（供 Agent 精确引用）。 */
+function buildSendContent(raw: string): string {
+  const refPaths = refChips.value.filter((r) => r.fullPath).map((r) => r.fullPath as string);
+  let out = appendSessionMentions(raw);
+  if (refPaths.length) out += `\n\n[引用文件: ${refPaths.join(", ")}]`;
+  return out;
+}
+/** 界面/历史展示的可读文本：仅保留用户输入原文（不注入 mention ID、无引用路径行）。 */
+function stripSendExtras(raw: string): string {
+  return raw;
 }
 
 function newItem() {
