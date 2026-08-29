@@ -6,7 +6,7 @@ Flock 是一个**本机优先**的人机 Agent 协作工作台。当前仓库交
 
 ## 阶段 A 是什么
 
-阶段 A 的目标：**干净机器安装后，双击即可用官方 DSH Web**，外壳负责整个 Runtime 生命周期。参考 [xingj404-lab/dsh-desktop](https://github.com/xingj404-lab/dsh-desktop) 的进程模型，但**读懂后重写**、全量 Flock 品牌化，并且不继承其品牌、更新端点与发行配置。
+阶段 A 的目标：**干净机器安装后，双击即可用官方 DSH Web**，外壳负责整个 Runtime 生命周期。进程模型为全量 Flock 品牌化实现，不依赖任何第三方桌面工程。
 
 阶段 A 能力：
 
@@ -34,35 +34,44 @@ Flock 是一个**本机优先**的人机 Agent 协作工作台。当前仓库交
 1. 右键点击应用 → **打开** → 在对话框中再次点击 **打开**；或
 2. 终端执行：`xattr -cr "/Applications/Flock.app"`
 
-## 从源码构建
+## 启动与构建
 
 > 构建需要本机已安装 **Rust** 与 **Node.js 20+**。最终用户不需要这些。
 
-### 1. 安装依赖
+### 开发模式（日常迭代，免打包安装）
+
+1. 安装依赖：
 
 ```sh
 npm install
 ```
 
-### 2. 打包自包含 Runtime
+2. 启动开发版：
+
+```sh
+npm run dev        # = `tauri dev`：起 vite(1420) + 编译 Rust + 打开窗口 + 拉起 DSH
+```
+
+- **改前端**（`ui/src/**`）：vite 热更新，**保存即生效**，无需 `build`、无需重启。
+- **改后端**（`plugins/flock-app`、`plugins/flock-runtime`）：改完运行
+  ```sh
+  bash scripts/dev-restart-dsh.sh
+  ```
+  它把后端插件同步到用户 DSH profile 并重启 DSH；因 `tauri dev` 只在启动时拉一次 DSH，最稳的做法是 Ctrl+C 停掉 `npm run dev` 再重跑。
+- 首次启动会从 `resources/runtime/flock-profile` 创建用户 DSH profile（`~/Library/Application Support/Flock/dsh-home/profiles/flock`）。
+- 完整流程见 `docs/开发测试指南·tauri-dev.md`。
+
+### 打包（发布 / 安装包）
+
+1. 打包自包含 Runtime（把 node + 钉版 `@deepseek-ai/dsh` 装进 `resources/runtime`）：
 
 ```sh
 ./scripts/bundle-runtime.sh
-# 将 node + 钉版 @deepseek-ai/dsh 装进 resources/runtime
 ```
 
 如需离线复用本机已装的 dsh：`DSH_NODE_MODULES=/path/to/node_modules ./scripts/bundle-runtime.sh`。
 
-Windows（Git Bash）手动打包：
-
-```sh
-mkdir -p resources/runtime
-cp "$(node -e 'process.stdout.write(process.execPath)')" resources/runtime/node.exe
-mkdir -p resources/runtime/dsh && cd resources/runtime/dsh
-npm init -y && npm install "$(cat ../../scripts/pin-dsh-version.txt)" && cd ../../..
-```
-
-### 3. 构建安装包
+2. 构建安装包：
 
 ```sh
 npm run build        # `tauri build` → src-tauri/target/release/bundle/
@@ -70,13 +79,14 @@ npm run build        # `tauri build` → src-tauri/target/release/bundle/
 
 产物：macOS `Flock.app` + `*.dmg`；Windows NSIS `.exe` / WiX `.msi`。
 
-### 4. 开发模式（热更新）
+Windows（Git Bash）手动打包 runtime：
 
 ```sh
-npm run dev
+mkdir -p resources/runtime
+cp "$(node -e 'process.stdout.write(process.execPath)')" resources/runtime/node.exe
+mkdir -p resources/runtime/dsh && cd resources/runtime/dsh
+npm init -y && npm install "$(cat ../../scripts/pin-dsh-version.txt)" && cd ../../..
 ```
-
-开发模式下后端从 `DSH_BIN`（或 PATH 上的 `dsh`）启动，无需每次 bundle runtime。
 
 ## 后端启动流程
 
@@ -107,4 +117,4 @@ resources/runtime/      构建产物（node + dsh，不进 git）
 
 ## 参考与致谢
 
-阶段 A 的进程/托盘/单实例模型参照 [xingj404-lab/dsh-desktop](https://github.com/xingj404-lab/dsh-desktop)（读懂后重写，未继承其品牌与发行配置）。底层执行引擎为官方 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`@deepseek-ai/dsh`）；桌面外壳基于 [Tauri](https://tauri.app/)。
+底层执行引擎为官方 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`@deepseek-ai/dsh`）；桌面外壳基于 [Tauri](https://tauri.app/)。
