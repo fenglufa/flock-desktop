@@ -64,6 +64,8 @@ const sessionTitle = ref("");
 // 真实后端数据（inbox 对话）
 const conversations = ref<Conversation[]>([]);
 const activeConvId = ref<string | null>(null);
+/** 离开“对话”页时记住当前打开的会话，切回时恢复上次的会话视图。 */
+const lastInboxConvId = ref<string | null>(null);
 /** 会话列表搜索关键字（搜索框）。 */
 const searchQuery = ref("");
 /** hover 到哪个会话（用于显示“…”按钮）。 */
@@ -703,10 +705,27 @@ const currentMsgs = computed(() => {
 });
 
 function switchMode(m: NavMode) {
+  const prev = mode.value;
   mode.value = m;
-  sessionTitle.value = "";
-  // 切走后不展示消息区；各会话数据仍保留在 msgsByConv 中。
-  activeConvId.value = null;
+  if (prev === "inbox" && m !== "inbox") {
+    // 离开“对话”页：记住当前打开的会话，切回对话页时恢复。
+    lastInboxConvId.value = activeConvId.value;
+    sessionTitle.value = "";
+    activeConvId.value = null;
+    return;
+  }
+  if (m === "inbox") {
+    // 回到“对话”页：恢复上次离开时的会话视图（而不是空的主区域）。
+    const lastId = lastInboxConvId.value;
+    const conv = lastId ? conversations.value.find((c) => c.id === lastId) : undefined;
+    if (conv) {
+      void openConv(conv);
+    } else {
+      inboxStarted.value = false;
+      activeConvId.value = null;
+      sessionTitle.value = "";
+    }
+  }
 }
 
 function listItemClass(item: ListItem): string {
@@ -1009,6 +1028,7 @@ function newItem() {
     inboxStarted.value = false;
     sessionTitle.value = "";
     activeConvId.value = null;
+    lastInboxConvId.value = null; // 用户点了“新建”，不再恢复上次会话
     homeInput.value = "";
   }
 }
