@@ -8,7 +8,7 @@ export interface ListItem {
   title: string;
   sub: string;
   time?: string;
-  status?: "idle" | "wait" | "fail";
+  status?: "idle" | "wait" | "fail" | "run";
   task?: string;
   taskLabel?: string;
   active?: boolean;

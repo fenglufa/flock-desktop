@@ -260,6 +260,25 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // conversations/:id/pin：设置会话置顶状态（置顶/取消置顶）。
+  if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'pin') {
+    const id = rest[1]
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (method !== 'POST') {
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    const body = await readJsonBody(req)
+    const pinned = body.pinned === true || body.pinned === 1
+    store.setPinned(id, pinned)
+    writeJson(res, 200, { ok: true, conversationId: id, pinned })
+    return
+  }
+
   // conversations/:id/abort：中止当前运行的 Agent 任务（停止按钮）。
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'abort') {
     const id = rest[1]
@@ -457,6 +476,7 @@ export function apply(ctx) {
       store.setConversationSessionId(id, dshSessionId),
     setConversationStatus: (id, status) => store.setConversationStatus(id, status),
     setWorkspace: (id, workspace) => store.setWorkspace(id, workspace),
+    setPinned: (id, pinned) => store.setPinned(id, pinned),
     renameConversation: (id, title) => store.renameConversation(id, title),
   }
   ctx.provide('flockStore', flockStore)

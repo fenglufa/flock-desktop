@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, reactive } from "vue";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
@@ -8,6 +8,7 @@ import {
   createConversation,
   renameConversation,
   setConversationWorkspace,
+  setConversationPinned,
   abortConversation,
   stopMessageStream,
   listMessages,
@@ -59,9 +60,24 @@ const sessionTitle = ref("");
 // 真实后端数据（inbox 对话）
 const conversations = ref<Conversation[]>([]);
 const activeConvId = ref<string | null>(null);
-const msgs = ref<FlockMessage[]>([]);
-const streaming = ref(false);
-const streamingText = ref("");
+/** 会话列表搜索关键字（搜索框）。 */
+const searchQuery = ref("");
+/** hover 到哪个会话（用于显示“…”按钮）。 */
+const hoverConvId = ref<string | null>(null);
+/** 哪个会话的“…”菜单展开中。 */
+const menuConvId = ref<string | null>(null);
+/** 正在重命名的会话 id 与输入框文案（空 = 未在重命名）。 */
+const renamingId = ref<string | null>(null);
+const renamingText = ref("");
+// —— 按会话隔离的消息与流式状态（避免 A 流式时切到 B 显示串扰 / 完成时自动切回）——
+const msgsByConv = reactive<Record<string, FlockMessage[]>>({});
+const streamTextByConv = reactive<Record<string, string>>({});
+/** 正在流式/执行的会话 id（一次只有一个会话有任务）。 */
+const activeStreamConv = ref<string | null>(null);
+/** 当前是否有 Agent 在执行（任意会话）。 */
+const anyStreaming = computed(() => activeStreamConv.value !== null);
+/** 当前活动会话是否正在执行（据此把发送按钮切成“停止”）。 */
+const streamingCurrent = computed(() => activeStreamConv.value !== null && activeStreamConv.value === activeConvId.value);
 // —— Agent 待办清单（todo/write 整表快照）——
 const todoList = ref<{ content: string; status: string }[]>([]);
 /** todo 卡片是否展开（默认折叠，底部显示一行摘要 + 计数）。 */
@@ -501,17 +517,36 @@ const current = computed(() => {
   const v = views[mode.value];
   if (mode.value !== "inbox") return v;
   // inbox 列表用后端会话（覆盖静态 mock）
-  const list: ListItem[] = conversations.value.map((c) => ({
-    kind: "flock",
-    title: c.title || "新会话",
-    sub: c.status === "error" ? "运行失败" : c.status === "running" ? "运行中…" : c.dshSessionId ? "对话" : "新会话",
-    time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
-    convId: c.id,
-    status: c.status === "error" ? "fail" : c.status === "running" ? "wait" : undefined,
-    active: c.id === activeConvId.value,
-  }));
+  const kw = searchQuery.value.trim().toLowerCase();
+  const list: ListItem[] = conversations.value
+    .filter((c) => {
+      if (!kw) return true;
+      const hay = `${c.title || ""} ${c.lastMessage || ""}`.toLowerCase();
+      return hay.includes(kw);
+    })
+    .map((c) => {
+    const running = activeStreamConv.value === c.id;
+    const last = (c.lastMessage || "").replace(/\s+/g, " ").trim();
+    return {
+      kind: "flock",
+      title: c.title || "新会话",
+      // 会话列表摘要 = 该会话最后一条消息（问题：之前写死“对话”）。
+      sub: c.status === "error" ? "运行失败" : last ? last.slice(0, 40) : "新会话",
+      time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      convId: c.id,
+      // 正在执行（无论当前是否在看它）→ run 绿色动效；错误 → fail；否则无状态点。
+      status: c.status === "error" ? "fail" : running ? "run" : undefined,
+      active: c.id === activeConvId.value,
+    };
+  });
   return { ...v, list };
 });
+
+/** 指定会话是否已置顶（模板用）。 */
+function isPinned(cid: string): boolean {
+  const conv = conversations.value.find((c) => c.id === cid);
+  return !!conv?.pinned;
+}
 
 const titleName = computed(() => {
   if (mode.value === "inbox" && !inboxStarted.value) return "Flock";
@@ -520,15 +555,21 @@ const titleName = computed(() => {
 
 const currentMsgs = computed(() => {
   if (mode.value !== "inbox") return [] as FlockMessage[];
-  if (!streaming.value) return msgs.value;
-  // 流式中：最后追加一条累积中的 assistant 消息
+  const cid = activeConvId.value;
+  if (!cid) return [] as FlockMessage[];
+  const base = msgsByConv[cid] ?? [];
+  // 仅当“当前会话”正在流式时，把累积文本追加为一条 assistant 消息。
+  // 切到其它会话不会显示此流式内容（避免 A 的任务串扰到 B 视图）。
+  if (activeStreamConv.value !== cid) return base;
+  const text = streamTextByConv[cid] ?? "";
+  if (!text) return base;
   return [
-    ...msgs.value,
+    ...base,
     {
       id: "__streaming__",
-      conversationId: activeConvId.value ?? "",
+      conversationId: cid,
       role: "assistant" as const,
-      content: streamingText.value,
+      content: text,
       createdAt: Date.now(),
     },
   ];
@@ -537,9 +578,8 @@ const currentMsgs = computed(() => {
 function switchMode(m: NavMode) {
   mode.value = m;
   sessionTitle.value = "";
-  msgs.value = [];
-  streaming.value = false;
-  streamingText.value = "";
+  // 切走后不展示消息区；各会话数据仍保留在 msgsByConv 中。
+  activeConvId.value = null;
 }
 
 function listItemClass(item: ListItem): string {
@@ -569,13 +609,15 @@ async function openConv(conv: Conversation) {
   inboxStarted.value = true;
   activeConvId.value = conv.id;
   sessionTitle.value = conv.title || "新会话";
-  msgs.value = [];
   void loadConvMeta(conv.id);
-  try {
-    const r = await listMessages(conv.id);
-    msgs.value = r.messages;
-  } catch (e) {
-    console.error("load messages failed:", e);
+  // 已缓存的历史直接展示，否则拉取并存到按会话的 msgs 表。
+  if (!msgsByConv[conv.id]) {
+    try {
+      const r = await listMessages(conv.id);
+      msgsByConv[conv.id] = r.messages;
+    } catch (e) {
+      console.error("load messages failed:", e);
+    }
   }
 }
 
@@ -587,9 +629,59 @@ async function openExistingInbox(item: ListItem) {
   if (conv) await openConv(conv);
 }
 
+// —— 会话列表“…”菜单：置顶 / 重命名 ——
+function toggleMenu(item: ListItem) {
+  menuConvId.value = menuConvId.value === item.convId ? null : (item.convId ?? null);
+}
+async function togglePin(item: ListItem) {
+  const cid = item.convId;
+  const conv = cid ? conversations.value.find((c) => c.id === cid) : undefined;
+  if (!conv) return;
+  const next = !conv.pinned;
+  conv.pinned = next; // 本地先更新（置顶项会排到前面）
+  menuConvId.value = null;
+  try {
+    await setConversationPinned(conv.id, next);
+  } catch (e) {
+    console.error("set pinned failed:", e);
+  } finally {
+    void refreshConversations();
+  }
+}
+function startRename(item: ListItem) {
+  const conv = item.convId ? conversations.value.find((c) => c.id === item.convId) : undefined;
+  if (!conv) return;
+  renamingId.value = conv.id;
+  renamingText.value = conv.title || ""; // 保留原标题，不清空
+  menuConvId.value = null;
+  // 聚焦输入框并全选（重命名时方便直接覆盖）
+  void nextTick(() => {
+    const el = document.getElementById(`rename-${conv.id}`) as HTMLInputElement | null;
+    el?.focus();
+    el?.select();
+  });
+}
+async function confirmRename(id: string) {
+  renamingId.value = null;
+  const conv = conversations.value.find((c) => c.id === id);
+  const t = renamingText.value.trim();
+  if (conv && t && t !== conv.title) {
+    const prev = conv.title;
+    conv.title = t;
+    try {
+      await renameConversation(id, t);
+    } catch (e) {
+      console.error("rename failed:", e);
+      conv.title = prev;
+    } finally {
+      void refreshConversations();
+    }
+  }
+}
+
 /** 发送一条消息（真实后端 + SSE 流式）。 */
 async function sendInboxText(content: string) {
-  if (streaming.value) return;
+  if (anyStreaming.value) return;
   try {
     let conv = conversations.value.find((c) => c.id === activeConvId.value);
     const isNew = !conv;
@@ -650,10 +742,10 @@ async function sendInboxText(content: string) {
       }
     }
 
-    // 本地立即显示 user 消息
-    msgs.value.push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
-    streaming.value = true;
-    streamingText.value = "";
+    // 本地立即显示 user 消息（写入该会话的历史）
+    ;(msgsByConv[conv.id] ??= []).push({ id: `local-${Date.now()}`, conversationId: conv.id, role: "user", content, createdAt: Date.now() });
+    activeStreamConv.value = conv.id;
+    streamTextByConv[conv.id] = "";
     todoList.value = [];
     const lastConv = conv;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
@@ -662,36 +754,47 @@ async function sendInboxText(content: string) {
         return;
       }
       if (ev.type === "delta") {
-        streamingText.value += ev.text;
+        // 累积到“发起本次发送的会话”（而非全局），避免切到其它会话时串扰。
+        streamTextByConv[lastConv.id] = (streamTextByConv[lastConv.id] ?? "") + ev.text;
       } else if (ev.type === "message_end") {
-        if (streamingText.value) {
-          msgs.value.push({
+        const text = streamTextByConv[lastConv.id] ?? "";
+        if (text) {
+          (msgsByConv[lastConv.id] ??= []).push({
             id: `assist-${Date.now()}`,
             conversationId: lastConv.id,
             role: "assistant",
-            content: streamingText.value,
+            content: text,
             createdAt: Date.now(),
           });
         }
+        delete streamTextByConv[lastConv.id];
+        if (activeStreamConv.value === lastConv.id) activeStreamConv.value = null;
         // 后端已落库；刷新一次以保证列表/历史一致。
         void refreshConversations();
       } else if (ev.type === "error") {
-        msgs.value.push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${ev.message}`, createdAt: Date.now() });
+        (msgsByConv[lastConv.id] ??= []).push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${ev.message}`, createdAt: Date.now() });
+        if (activeStreamConv.value === lastConv.id) activeStreamConv.value = null;
       }
     });
   } catch (e) {
-    // 任何发送/建会话失败都要可见，绝不能静默（否则表现为「无任何反应」）。
-    msgs.value.push({
-      id: `err-${Date.now()}`,
-      conversationId: activeConvId.value ?? "",
-      role: "assistant",
-      content: `⚠ 发送失败: ${e instanceof Error ? e.message : String(e)}`,
-      createdAt: Date.now(),
-    });
-    console.error("send failed:", e);
+    // 用户主动点击“停止”：不报失败，保留已回复内容（streaming 已被 stopGenerating 复位）。
+    const stopped = activeStreamConv.value === null;
+    if (!stopped) {
+      // 真实失败仍要可见，绝不能静默（否则表现为「无任何反应」）。
+      (msgsByConv[activeConvId.value ?? ""] ??= []).push({
+        id: `err-${Date.now()}`,
+        conversationId: activeConvId.value ?? "",
+        role: "assistant",
+        content: `⚠ 发送失败: ${e instanceof Error ? e.message : String(e)}`,
+        createdAt: Date.now(),
+      });
+      console.error("send failed:", e);
+    }
   } finally {
-    streaming.value = false;
-    streamingText.value = "";
+    // 清理流式状态（保留已落库到 msgsByConv 的内容）。
+    for (const cid of Object.keys(streamTextByConv)) {
+      if (activeStreamConv.value === null || activeStreamConv.value !== cid) delete streamTextByConv[cid];
+    }
   }
 }
 
@@ -708,9 +811,20 @@ function startInbox(text?: string) {
   void sendInboxText(q + (refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : ""));
 }
 
-/** 中止当前 Agent 执行：前端停止 SSE 流式 + 通知后端中止 run，并把状态复位。 */
+/** 中止当前 Agent 执行：停止 SSE 流式 + 通知后端中止 run，并把状态复位。
+ *  已流式输出的文本保留为一条 assistant 消息（“回复到哪里就在哪里停止”），不报失败。 */
 function stopGenerating() {
-  streaming.value = false;
+  const cid = activeStreamConv.value;
+  // 把已累计的流式内容保留为一条 assistant 消息，避免点击停止后内容消失。
+  if (cid && streamTextByConv[cid]) {
+    (msgsByConv[cid] ??= []).push({
+      id: `assist-${Date.now()}`,
+      conversationId: cid,
+      role: "assistant",
+      content: streamTextByConv[cid],
+      createdAt: Date.now(),
+    });
+  }
   stopMessageStream();
   if (activeConvId.value) {
     try {
@@ -719,8 +833,8 @@ function stopGenerating() {
       console.error("abort failed:", e);
     }
   }
-  // 结束“正在思考中”，保留已累积内容（若有）。
-  streamingText.value = "";
+  if (cid) delete streamTextByConv[cid];
+  activeStreamConv.value = null; // 标记已主动停止，sendInboxText 的 catch 不再报“发送失败”
 }
 
 function sendMessage() {
@@ -749,9 +863,6 @@ function newItem() {
     inboxStarted.value = false;
     sessionTitle.value = "";
     activeConvId.value = null;
-    msgs.value = [];
-    streaming.value = false;
-    streamingText.value = "";
     homeInput.value = "";
   }
 }
@@ -828,11 +939,15 @@ watch(
 
 // —— Bug4：发送/回复时消息区自动滚动到底部，避免输入内容看不见、回复超框不跟随 ——
 watch(
-  () => [msgs.value, streamingText.value, streaming.value],
+  () => [
+    currentMsgs.value,
+    (activeConvId.value && streamTextByConv[activeConvId.value]) || "",
+    anyStreaming.value,
+  ],
   () => {
     void nextTick(scrollChatToBottom);
   },
-  // streamingText 是字符串但每次 delta 重建；deep 确保 msgs 数组 push 触发。
+  // streamTextByConv / msgsByConv 是 reactive 对象；deep 确保数组 push 与文本累积触发。
   { deep: true, flush: "post" },
 );
 </script>
@@ -871,7 +986,7 @@ watch(
       <div class="lh">
         <h2>{{ current.title }}</h2>
         <button class="newbtn" type="button" @click="newItem">{{ current.newLabel }}</button>
-        <input class="search" placeholder="搜索…" />
+        <input class="search" v-model="searchQuery" placeholder="搜索会话…" />
       </div>
       <div class="scroll">
         <div
@@ -879,6 +994,8 @@ watch(
           :key="i"
           :class="listItemClass(item)"
           class="item"
+          @mouseenter="hoverConvId = item.convId ?? null"
+          @mouseleave="hoverConvId = null; menuConvId = null"
           @click="mode === 'inbox' ? openExistingInbox(item) : switchMode(mode)"
         >
           <div class="aw">
@@ -888,9 +1005,40 @@ watch(
             <span v-if="item.status" class="st" :class="item.status"></span>
           </div>
           <div class="ib">
-            <div class="it"><span class="itit">{{ item.title }}</span><span class="itm">{{ item.time || '' }}</span></div>
+            <div class="it">
+              <!-- 重命名中：标题变为可编辑输入框（保留原标题，全选） -->
+              <input
+                v-if="mode === 'inbox' && renamingId === item.convId"
+                :id="`rename-${item.convId}`"
+                v-model="renamingText"
+                class="rename-input"
+                spellcheck="false"
+                @keydown.enter.prevent="confirmRename(item.convId!)"
+                @keydown.esc.prevent="renamingId = null"
+                @blur="confirmRename(item.convId!)"
+                @click.stop
+              />
+              <span v-else class="itit" :class="{ pinned: item.convId && isPinned(item.convId) }">{{ item.title }}</span>
+              <span class="itm">{{ item.time || '' }}</span>
+            </div>
             <div class="isub">{{ item.sub }}</div>
             <div v-if="item.task" class="chip" :class="item.task">{{ item.taskLabel }}</div>
+          </div>
+          <!-- hover / 菜单展开时显示 “…” 按钮 -->
+          <button
+            v-if="mode === 'inbox' && (hoverConvId === item.convId || menuConvId === item.convId)"
+            class="item-more"
+            type="button"
+            @click.stop="toggleMenu(item)"
+          >⋯</button>
+          <!-- “…” 下拉菜单 -->
+          <div
+            v-if="mode === 'inbox' && menuConvId === item.convId"
+            class="item-menu"
+            @click.stop
+          >
+            <button type="button" @click="togglePin(item)">{{ item.convId && isPinned(item.convId) ? '取消置顶' : '置顶会话' }}</button>
+            <button type="button" @click="startRename(item)">重命名</button>
           </div>
         </div>
       </div>
@@ -1059,7 +1207,7 @@ watch(
             >
               <div class="ma">{{ m.role === "user" ? "你" : "FL" }}</div>
               <div>
-                <div class="meta"><strong>{{ m.role === "user" ? "你" : "Flock" }}</strong> · 默认助手</div>
+                <div class="meta"><strong>{{ m.role === "user" ? "你" : "Flock" }}</strong></div>
                 <!-- Agent 流式回复中：在头像/名字下方显示“正在思考中…”动效 -->
                 <div v-if="m.id === '__streaming__'" class="thinking">
                   <span class="dot"></span><span class="dot"></span><span class="dot"></span>
@@ -1203,12 +1351,12 @@ watch(
             </select>
             <button
               class="send-round on"
-              :class="{ stop: streaming }"
+              :class="{ stop: streamingCurrent }"
               type="button"
-              :title="streaming ? '停止' : '发送'"
-              @click="streaming ? stopGenerating() : sendMessage()"
+              :title="streamingCurrent ? '停止' : '发送'"
+              @click="streamingCurrent ? stopGenerating() : sendMessage()"
             >
-              <span v-if="streaming" class="stop-spin"></span>
+              <span v-if="streamingCurrent" class="stop-spin"></span>
               <span v-else>↑</span>
             </button>
           </div>
@@ -1268,16 +1416,26 @@ watch(
 .newbtn:hover { background: var(--soft); }
 .search { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; color: var(--text); font-size: 13px; outline: 0; }
 .scroll { flex: 1; overflow: auto; padding: 8px; }
-.item { display: flex; gap: 10px; padding: 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; }
+.item { position: relative; display: flex; gap: 10px; padding: 10px 26px 10px 10px; border-radius: 10px; cursor: pointer; border: 1px solid transparent; }
 .item:hover { background: rgba(255,255,255,.03); }
 .item.on { background: var(--soft); border-color: rgba(108,140,255,.25); }
+.item-more { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.item-more:hover { background: var(--soft); color: var(--text); }
+.item-menu { position: absolute; right: 4px; top: calc(100% - 8px); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 4px; z-index: 30; display: flex; flex-direction: column; min-width: 108px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.item-menu button { border: 0; background: transparent; color: var(--text); text-align: left; padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.item-menu button:hover { background: var(--soft); }
+.itit.pinned::before { content: "📌 "; font-size: 11px; }
+.rename-input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; color: var(--text); font: inherit; font-size: 13px; padding: 2px 6px; outline: 0; }
 .aw { position: relative; flex-shrink: 0; }
 .av { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
 .av.ch { background: #1e2a44; color: var(--accent); }
 .av.ag { background: #2a2240; color: var(--agent); }
 .av.fl { background: linear-gradient(145deg,#6c8cff,#a78bfa); color: #fff; font-size: 10px; }
-.st { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg-list); }
+.st { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--bg-list); }
 .st.idle { background: var(--green); } .st.wait { background: var(--amber); } .st.fail { background: var(--rose); }
+/* 运行中：绿色转圈动效（思考中效果） */
+.st.run { background: var(--green); animation: runPulse 1s ease-in-out infinite; }
+@keyframes runPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .25; transform: scale(.7); } }
 .ib { min-width: 0; flex: 1; }
 .it { display: flex; justify-content: space-between; gap: 8px; }
 .itit { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1399,7 +1557,10 @@ watch(
 .todo-item.in_progress .txt { color: var(--text); }
 
 /* 权限审批覆盖层：铺满底部输入框，阻止输入；不影响切换会话/页面 */
-.approval-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 30; background: rgba(20,22,28,.92); border: 1px solid var(--border); border-radius: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
+.approval-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 30; background: rgba(20,22,28,.94); border: 1px solid var(--border); border-radius: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; overflow-y: auto; }
+/* 审批时把输入框撑高，避免“拒绝/允许一次”按钮被底部遮挡 */
+.composer .box:has(> .approval-overlay) { min-height: 190px; }
+.composer .box:has(> .approval-overlay) .cta-editor { min-height: 120px; }
 .approval-overlay-title { font-size: 13px; font-weight: 700; color: var(--amber); }
 .approval-overlay-row { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .approval-overlay-desc { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

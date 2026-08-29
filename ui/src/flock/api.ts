@@ -12,6 +12,9 @@ export interface Conversation {
   workspace?: string;
   title: string;
   status: "idle" | "running" | "error";
+  /** 该会话最后一条消息内容（用于会话列表摘要）。 */
+  lastMessage?: string;
+  pinned?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -108,6 +111,16 @@ export function setConversationWorkspace(
   return json(`/flock/v1/conversations/${conversationId}/workspace`, {
     method: "POST",
     body: JSON.stringify({ workspace }),
+  });
+}
+
+export function setConversationPinned(
+  conversationId: string,
+  pinned: boolean,
+): Promise<{ ok: boolean; conversationId: string; pinned: boolean }> {
+  return json(`/flock/v1/conversations/${conversationId}/pin`, {
+    method: "POST",
+    body: JSON.stringify({ pinned }),
   });
 }
 

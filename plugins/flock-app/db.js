@@ -54,6 +54,9 @@ export function openFlockDb(dbPath = defaultDbPath()) {
   try {
     db.exec('ALTER TABLE conversations ADD COLUMN workspace TEXT')
   } catch { /* 列已存在 */ }
+  try {
+    db.exec('ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
+  } catch { /* 列已存在 */ }
 
   const now = () => Date.now()
 
@@ -64,14 +67,21 @@ export function openFlockDb(dbPath = defaultDbPath()) {
         // 按最后一条真实消息时间排序；无消息的空会话回退到其创建时间。
         // 不直接用 updated_at，避免读/运行状态变化导致的顺序抖动。
         .prepare(`
-          SELECT * FROM conversations
-          ORDER BY COALESCE(
-            (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = conversations.id),
-            conversations.created_at
+          SELECT c.*, (
+            SELECT content FROM messages m
+            WHERE m.conversation_id = c.id
+            ORDER BY m.created_at DESC, m.rowid DESC
+            LIMIT 1
+          ) AS last_message
+          FROM conversations c
+          ORDER BY c.pinned DESC
+          , COALESCE(
+            (SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = c.id),
+            c.created_at
           ) DESC
         `)
         .all()
-      return rows.map(normalizeConversation)
+      return rows.map((row) => ({ ...normalizeConversation(row), lastMessage: row.last_message ?? '' }))
     },
 
     /** 新建会话；kind 默认 inbox，标题为空则用首条消息前 16 字。 */
@@ -135,6 +145,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
         .run(workspace ?? null, now(), id)
     },
 
+    /** 设置会话置顶状态（pinned 1/0）。 */
+    setPinned(id, pinned) {
+      db.prepare('UPDATE conversations SET pinned = ?, updated_at = ? WHERE id = ?')
+        .run(pinned ? 1 : 0, now(), id)
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
@@ -155,6 +171,7 @@ function normalizeConversation(row) {
     workspace: row.workspace ?? undefined,
     title: row.title ?? '',
     status: row.status,
+    pinned: !!row.pinned,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
