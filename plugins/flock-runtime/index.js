@@ -391,8 +391,8 @@ export function apply(ctx) {
       : undefined
 
     // 创建一个 agent+session（以 conversation.id / 既有 dshSessionId 作为稳定 sessionId）。
-    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时改用
-    // resume 恢复持久化会话（保留上下文），避免影响整个会话；resume 不可行才随机后缀新建。
+    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时改用随机后缀
+    // 新建一个干净会话（保证能继续对话，不因旧会话日志冲突而报错）。旧会话日志成为孤儿不动。
     if (!sessionId) sessionId = conv.id
     let handle
     let attempts = 0
@@ -410,28 +410,9 @@ export function apply(ctx) {
         break
       } catch (err) {
         const msg = String(err?.message ?? err)
-        const isCollision = /id collision|already has a persisted log|already exists/i.test(msg)
-        if (isCollision && attempts === 0) {
-          // 尝试恢复已持久化的该会话（保留历史上下文）
-          ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" persisted collision, resuming`)
-          try {
-            handle = await ctx.agents.resume({
-              resumeSessionId: sessionId,
-              agentOptions: agentOptions(),
-              ...(setup ? { setup } : {}),
-            })
-            break
-          } catch (resumeErr) {
-            const rmsg = String(resumeErr?.message ?? resumeErr)
-            if (!/already exists|persisted log|id collision|does not exist|no persistence|unsupported/i.test(rmsg) && attempts > 0) {
-              throw resumeErr
-            }
-            // resume 也不可行，随机后缀新建，避免对话失败
-          }
-        }
         if (++attempts > 3) throw err
         sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
-        ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" unavailable, retrying with ${sessionId}`)
+        ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" unavailable (${msg.slice(0, 60)}), retrying with ${sessionId}`)
       }
     }
     const entry = { agent: handle.agent, sessionId }
