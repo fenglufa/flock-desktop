@@ -418,12 +418,14 @@ export function apply(ctx) {
       : undefined
 
     // 创建一个 agent+session（以 conversation.id / 既有 dshSessionId 作为稳定 sessionId）。
-    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时改用随机后缀
-    // 新建一个干净会话（保证能继续对话，不因旧会话日志冲突而报错）。旧会话日志成为孤儿不动。
+    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时应 resume 恢复该
+    // 持久化会话（保留上下文），而非新建；若 resume 也可行性（cwd/preset 不匹配等）则随机后缀新建
+    // 干净会话兜底（保证能继续对话、不再因旧日志冲突而报错）。旧会话日志成为孤儿不影响。
     if (!sessionId) sessionId = conv.id
     let handle
     let attempts = 0
     for (;;) {
+      let resumed = false
       try {
         handle = await ctx.agents.create({
           sessionId,
@@ -437,6 +439,22 @@ export function apply(ctx) {
         break
       } catch (err) {
         const msg = String(err?.message ?? err)
+        // 磁盘已有该 id 的持久化日志 → 尝试 resume 恢复（保留上下文），避免新建后重启又冲突。
+        if (!resumed && /already has a persisted log|id collision/i.test(msg)) {
+          resumed = true
+          ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" persisted on disk, resuming`)
+          try {
+            // resume 恢复磁盘会话；加超时防卡（resume 若长期不 settle 则放弃，走新建兜底）。
+            handle = await Promise.race([
+              ctx.agents.resume({ resumeSessionId: sessionId, agentOptions: agentOptions(), ...(setup ? { setup } : {}) }),
+              new Promise((_, rej) => setTimeout(() => rej(new Error('resume timeout')), 8000)),
+            ])
+            if (handle) break
+          } catch (resumeErr) {
+            // resume 不适用（cwd/preset 不匹配、replay 失败、超时等）→ 放弃，随机后缀新建兜底
+            ctx.logger?.warn?.(`[flock-runtime] resume "${sessionId}" failed: ${String(resumeErr?.message ?? resumeErr).slice(0, 80)}`)
+          }
+        }
         if (++attempts > 3) throw err
         sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
         ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" unavailable (${msg.slice(0, 60)}), retrying with ${sessionId}`)
