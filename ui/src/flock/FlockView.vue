@@ -954,7 +954,7 @@ function stopGenerating() {
       createdAt: Date.now(),
     });
   }
-  stopMessageStream();
+  if (cid) stopMessageStream(cid);
   if (activeConvId.value) {
     try {
       void abortConversation(activeConvId.value);

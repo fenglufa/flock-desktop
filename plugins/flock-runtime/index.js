@@ -378,9 +378,21 @@ export function apply(ctx) {
         return entry
       }
     }
-    // 否则创建一个 agent+session（以 conversation.id 作为稳定 sessionId；
-    // 若它与 DSH 已持久化的 session 冲突（重启后残留 id 会让 store.has 判真，
-    // create 抛 already exists），改用随机后缀的新 id 重试，避免对话失败）。
+
+    const agentOptions = () => ({
+      provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
+      model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
+    })
+    const setup = conv.presetId
+      ? async (agentCtx) => {
+          const presets = ctx.get('agentPresets')
+          if (presets && typeof presets.mount === 'function') await presets.mount(agentCtx, conv.presetId)
+        }
+      : undefined
+
+    // 创建一个 agent+session（以 conversation.id / 既有 dshSessionId 作为稳定 sessionId）。
+    // 若该 id 在磁盘已有持久化日志而 live 没有，create 会抛 id collision —— 此时改用
+    // resume 恢复持久化会话（保留上下文），避免影响整个会话；resume 不可行才随机后缀新建。
     if (!sessionId) sessionId = conv.id
     let handle
     let attempts = 0
@@ -392,26 +404,34 @@ export function apply(ctx) {
             cwd: conv.workspace || conversationCwd(),
             ...(conv.presetId ? { agentPreset: conv.presetId } : {}),
           },
-          agentOptions: {
-            provider: process.env.FLOCK_PROVIDER ?? 'deepseek-official',
-            model: process.env.FLOCK_MODEL ?? 'deepseek-v4-flash',
-          },
-          ...(conv.presetId
-            ? {
-                setup: async (agentCtx) => {
-                  const presets = ctx.get('agentPresets')
-                  if (presets && typeof presets.mount === 'function') {
-                    await presets.mount(agentCtx, conv.presetId)
-                  }
-                },
-              }
-            : {}),
+          agentOptions: agentOptions(),
+          ...(setup ? { setup } : {}),
         })
         break
       } catch (err) {
-        if (!/already exists/i.test(String(err?.message ?? err)) || ++attempts > 3) throw err
+        const msg = String(err?.message ?? err)
+        const isCollision = /id collision|already has a persisted log|already exists/i.test(msg)
+        if (isCollision && attempts === 0) {
+          // 尝试恢复已持久化的该会话（保留历史上下文）
+          ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" persisted collision, resuming`)
+          try {
+            handle = await ctx.agents.resume({
+              resumeSessionId: sessionId,
+              agentOptions: agentOptions(),
+              ...(setup ? { setup } : {}),
+            })
+            break
+          } catch (resumeErr) {
+            const rmsg = String(resumeErr?.message ?? resumeErr)
+            if (!/already exists|persisted log|id collision|does not exist|no persistence|unsupported/i.test(rmsg) && attempts > 0) {
+              throw resumeErr
+            }
+            // resume 也不可行，随机后缀新建，避免对话失败
+          }
+        }
+        if (++attempts > 3) throw err
         sessionId = `${conv.id}#${Date.now().toString(36)}${attempts}`
-        ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" collided, retrying with ${sessionId}`)
+        ctx.logger?.warn?.(`[flock-runtime] session "${sessionId}" unavailable, retrying with ${sessionId}`)
       }
     }
     const entry = { agent: handle.agent, sessionId }

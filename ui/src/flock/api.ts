@@ -131,18 +131,21 @@ export function listMessages(
 }
 
 /** POST 消息并以 SSE 流式拿回复。onEvent 收到 message_start/delta/message_end/run_status/error。 */
-let streamingAbort: AbortController | null = null;
-/** 中止当前流式回复（前端“停止”按钮）。 */
-export function stopMessageStream() {
-  streamingAbort?.abort();
+// 每个会话各自的流式中止控制器：不同会话可同时流式，互不 abort 其它会话的连接。
+const streamingAborts = new Map<string, AbortController>();
+/** 中止指定会话的流式回复（前端“停止”按钮）。 */
+export function stopMessageStream(conversationId: string) {
+  streamingAborts.get(conversationId)?.abort();
 }
 export async function sendMessageStreaming(
   conversationId: string,
   content: string,
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
-  streamingAbort?.abort();
-  streamingAbort = new AbortController();
+  // 同一会话重复发送时先中止上一次；不影响其它会话的流式。
+  streamingAborts.get(conversationId)?.abort();
+  const ctrl = streamingAborts.get(conversationId) ?? new AbortController();
+  streamingAborts.set(conversationId, ctrl);
   const res = await fetch(`${await baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: {
@@ -150,7 +153,7 @@ export async function sendMessageStreaming(
       accept: "text/event-stream",
     },
     body: JSON.stringify({ content }),
-    signal: streamingAbort.signal,
+    signal: ctrl.signal,
   });
   if (!res.ok) throw new Error(`flock stream ${res.status}: ${await res.text()}`);
   const reader = res.body?.getReader();
@@ -162,7 +165,7 @@ export async function sendMessageStreaming(
   let buf = "";
   try {
     for (;;) {
-      if (streamingAbort?.signal.aborted) break;
+      if (ctrl.signal.aborted) break;
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
