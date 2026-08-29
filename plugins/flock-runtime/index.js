@@ -32,7 +32,10 @@ function createFlockUserMessage(text) {
     id: randomUUID(),
     role: 'user',
     content: [{ type: 'text', text }],
-    source: { kind: 'plugin', plugin: 'flock' },
+    // source.kind 必须为 'user'：官方 dsh-llm 的 createUserMessage 即用 { kind: 'user' }，
+    // 且 session-reference / 其它服务只在 source.kind==='user' 时才处理该消息（解析 @会话 mention、
+    // 注入被引用会话快照等）。此前用 'plugin' 导致这些 pre-step 服务跳过本消息。
+    source: { kind: 'user' },
   })
 }
 
@@ -398,11 +401,23 @@ export function apply(ctx) {
           return { accepted: true, sessionId: agent.id, command: true }
         }
       }
-      // execute 返回 undefined = 未知/非命令词，退化按普通消息发送（模型可能报错）。
+      // execute 返回 undefined = 未知/非命令词。继续判断是否为技能（/skill）：
+      // 若是已知技能，把 SKILL.md 内容注入上下文让模型遵循，而非仅当文本发给模型。
+      const skillToken = text.trim().replace(/^\//, '').split(/\s+/)[0]
+      const skill = await loadSkillContent(skillToken)
+      if (skill) {
+        // 先注入技能说明，再发送剩余正文（去掉 /skill 前缀）。
+        await agent.followup(createFlockUserMessage(`[已激活技能: ${skill.name}]\n请严格遵循下面的技能说明来完成任务：\n\n${skill.content}`))
+        const rest = text.trim().replace(/\/\S+\s*/, '')
+        if (rest) await agent.followup(createFlockUserMessage(rest))
+        return { accepted: true, sessionId: agent.id, skill: true }
+      }
+      // 真正未知 → 退化按普通消息发送（模型可能报错）。
     }
 
+    // 普通消息（或 / 未知词）：经 agent.followup 投递给模型。
     const message = createFlockUserMessage(text)
-    agent.followup(message)
+    await agent.followup(message)
     return { accepted: true, sessionId: agent.id }
   }
 
@@ -411,11 +426,10 @@ export function apply(ctx) {
     return send(conversationId, text, sinks)
   }
 
-  /** 中止当前运行。 */
+  /** 中止当前运行。DSH 收到 cancel 后会发 turn/end(aborted) 事件，由 handleSessionEvent 收尾清理并结束 SSE。 */
   function abort(conversationId) {
     const entry = byConv.get(conversationId)
     entry?.agent?.cancel('user-abort')
-    activeRun.delete(conversationId)
   }
 
   /** 读当前会话模型（provider/model/reasoningEffort）。 */
@@ -517,17 +531,36 @@ export function apply(ctx) {
     }
   }
 
-  /** 列出可用技能（skills），供前端 / 菜单的“技能”分组。 */
-  async function listSkills() {
-    // 直接扫描各 skills 根目录（不经 ctx.skills，避免 provider 未挂载导致空列表）：
-    // agentsHome($DSH_AGENTS_HOME|~/.agents)、dshHome($DSH_HOME|~/.dsh) 的 skills，
-    // 以及项目目录 .agents/.dsh 的 skills。
-    const homes = [
+  /** 可用技能根目录（agentsHome、dshHome 及项目 .agents/.dsh 的 skills 子目录）。 */
+  function skillRoots() {
+    return [
       process.env.DSH_AGENTS_HOME,
       homedir() + '/.agents',
       process.env.DSH_HOME,
       homedir() + '/.dsh',
     ].filter(Boolean)
+  }
+
+  /** 读取指定技能（SKILL.md）的完整内容；未找到返回 null。 */
+  async function loadSkillContent(name) {
+    if (!name || typeof name !== 'string') return null
+    for (const home of skillRoots()) {
+      for (const sub of ['skills', '.agents/skills', '.dsh/skills']) {
+        try {
+          const md = await readFile(`${home}/${sub}/${name}/SKILL.md`, 'utf8')
+          if (md) return { name, content: md }
+        } catch { /* 无此技能，继续 */ }
+      }
+    }
+    return null
+  }
+
+  /** 列出可用技能（skills），供前端 / 菜单的“技能”分组。 */
+  async function listSkills() {
+    // 直接扫描各 skills 根目录（不经 ctx.skills，避免 provider 未挂载导致空列表）：
+    // agentsHome($DSH_AGENTS_HOME|~/.agents)、dshHome($DSH_HOME|~/.dsh) 的 skills，
+    // 以及项目目录 .agents/.dsh 的 skills。
+    const homes = skillRoots()
     const entries = new Map()
     for (const home of homes) {
       for (const sub of ['skills', '.agents/skills', '.dsh/skills']) {

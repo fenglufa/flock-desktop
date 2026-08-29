@@ -92,6 +92,15 @@ export function renameConversation(
   });
 }
 
+export function abortConversation(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; aborted: boolean }> {
+  return json(`/flock/v1/conversations/${conversationId}/abort`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
 export function setConversationWorkspace(
   conversationId: string,
   workspace: string,
@@ -109,11 +118,18 @@ export function listMessages(
 }
 
 /** POST 消息并以 SSE 流式拿回复。onEvent 收到 message_start/delta/message_end/run_status/error。 */
+let streamingAbort: AbortController | null = null;
+/** 中止当前流式回复（前端“停止”按钮）。 */
+export function stopMessageStream() {
+  streamingAbort?.abort();
+}
 export async function sendMessageStreaming(
   conversationId: string,
   content: string,
   onEvent: (ev: StreamEvent) => void,
 ): Promise<void> {
+  streamingAbort?.abort();
+  streamingAbort = new AbortController();
   const res = await fetch(`${await baseUrl()}/flock/v1/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: {
@@ -121,6 +137,7 @@ export async function sendMessageStreaming(
       accept: "text/event-stream",
     },
     body: JSON.stringify({ content }),
+    signal: streamingAbort.signal,
   });
   if (!res.ok) throw new Error(`flock stream ${res.status}: ${await res.text()}`);
   const reader = res.body?.getReader();
@@ -132,6 +149,7 @@ export async function sendMessageStreaming(
   let buf = "";
   try {
     for (;;) {
+      if (streamingAbort?.signal.aborted) break;
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });

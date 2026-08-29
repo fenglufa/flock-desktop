@@ -8,6 +8,8 @@ import {
   createConversation,
   renameConversation,
   setConversationWorkspace,
+  abortConversation,
+  stopMessageStream,
   listMessages,
   sendMessageStreaming,
   fetchConfig,
@@ -251,8 +253,8 @@ function pickCommand(cmd: FlockCommand) {
 
 // @：光标/输入以 @ 开头 → 列出会话 + 当前工作目录下的文件/文件夹，选中插入
 type AtCandidate =
-  | { kind: "session"; label: string; sub: string; fullPath?: string }
-  | { kind: "file" | "folder"; label: string; sub: string; fullPath?: string };
+  | { kind: "session"; label: string; sub: string; fullPath?: string; sessionId?: string }
+  | { kind: "file" | "folder"; label: string; sub: string; fullPath?: string; sessionId?: string };
 const atOpen = ref(false);
 const atItems = ref<AtCandidate[]>([]);
 const atFiltered = ref<AtCandidate[]>([]);
@@ -265,11 +267,16 @@ function currentWorkspaceDir(): string {
 
 async function openAtMenu(filter: string) {
   await ensureConversationReady();
-  const cands: AtCandidate[] = conversations.value.map((c) => ({
-    kind: "session",
-    label: c.title || "会话",
-    sub: c.id.slice(0, 8),
-  }));
+  // 会话候选：取已有 DSH session 的会话（@ 引用依赖后端按 DSH session id 读快照；
+  // 尚无 dshSessionId 的空会话无法被引用，不列入）。
+  const cands: AtCandidate[] = conversations.value
+    .filter((c) => c.dshSessionId)
+    .map((c) => ({
+      kind: "session" as const,
+      label: c.title || "会话",
+      sub: c.id.slice(0, 8),
+      sessionId: c.dshSessionId as string,
+    }));
   // 若已有工作目录，并列其中文件/文件夹
   const dir = currentWorkspaceDir();
   if (dir) {
@@ -294,16 +301,45 @@ async function openAtMenu(filter: string) {
 
 function pickAt(c: AtCandidate) {
   setActiveInput(`@${c.label} `);
-  // 记录文件/文件夹的完整路径，发送时让 Agent 直接定位，避免依赖 session cwd。
-  refChips.value.push({ kind: c.kind, label: `@${c.label}`, fullPath: c.fullPath });
+  // 记录文件/文件夹的完整路径（发送时让 Agent 直接定位）；会话记录 DSH session id
+  // （发送时替换为官方 canonical mention，后端 session-reference 服务据此注入被引用会话快照）。
+  refChips.value.push({
+    kind: c.kind,
+    label: `@${c.label}`,
+    fullPath: c.fullPath,
+    sessionId: c.sessionId,
+  });
   atOpen.value = false;
   commandOpen.value = false;
   rebuildComposerHtml();
   rebuildHomeHtml();
 }
 
+/** base64url（无 padding）编码，浏览器端为 UTF-8 安全（UTF-8 编码后再 base64）。 */
+function base64UrlEncode(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+/**
+ * 把当前 refChips 里的 @会话 引用替换为官方 canonical mention：
+ * `@[label](dsh-session:<base64url(json(id))>)`，供后端 session-reference 服务解析注入快照。
+ * 未选会话引用（文件/命令/技能）保持不变。
+ */
+function appendSessionMentions(text: string): string {
+  let out = text;
+  for (const r of refChips.value) {
+    if (r.kind !== "session" || !r.sessionId) continue;
+    const mention = `@[${r.label.slice(1)}](dsh-session:${base64UrlEncode(JSON.stringify(r.sessionId))})`;
+    out = out.replace(r.label, mention);
+  }
+  return out;
+}
+
 /** 已选引用（@文件/会话、/命令/技能）：在输入框内联渲染为蓝色 token。 */
-const refChips = ref<{ kind: string; label: string; fullPath?: string }[]>([]);
+const refChips = ref<{ kind: string; label: string; fullPath?: string; sessionId?: string }[]>([]);
 /** @ 候选分组：文件/文件夹 在上，会话 在下。 */
 const atFileFiltered = computed(() => atFiltered.value.filter((c) => c.kind !== "session"));
 const atSessionFiltered = computed(() => atFiltered.value.filter((c) => c.kind === "session"));
@@ -660,25 +696,41 @@ async function sendInboxText(content: string) {
 }
 
 function startInbox(text?: string) {
-  const q = text || homeInput.value.trim() || "你好";
-  // 空态首页同样把 @ 引用文件的完整路径随消息告知 Agent。
+  let q = text || homeInput.value.trim() || "你好";
+  // 空态首页同样把 @ 引用文件的完整路径随消息告知 Agent；@会话替换为 canonical mention。
   const refPaths = refChips.value
     .filter((r) => r.fullPath)
     .map((r) => r.fullPath as string);
+  q = appendSessionMentions(q);
   homeInput.value = "";
   refChips.value = [];
   if (editorEls.home) editorEls.home.innerHTML = "";
   void sendInboxText(q + (refPaths.length ? `\n\n[引用文件: ${refPaths.join(", ")}]` : ""));
 }
 
+/** 中止当前 Agent 执行：前端停止 SSE 流式 + 通知后端中止 run，并把状态复位。 */
+function stopGenerating() {
+  streaming.value = false;
+  stopMessageStream();
+  if (activeConvId.value) {
+    try {
+      void abortConversation(activeConvId.value);
+    } catch (e) {
+      console.error("abort failed:", e);
+    }
+  }
+  // 结束“正在思考中”，保留已累积内容（若有）。
+  streamingText.value = "";
+}
+
 function sendMessage() {
-  const t = composerInput.value.trim();
+  let t = composerInput.value.trim();
   if (!t) return;
-  // 收集本次 @ 引用文件的完整路径，随消息告知 Agent（@ token 里只显示文件名，
-  // 这里把真实绝对路径附加进去，让 Agent 不必依赖 session cwd 猜测位置）。
+  // 收集本次 @ 引用文件的完整路径，随消息告知 Agent；@会话 替换为 canonical mention。
   const refPaths = refChips.value
     .filter((r) => r.fullPath)
     .map((r) => r.fullPath as string);
+  t = appendSessionMentions(t);
   composerInput.value = "";
   refChips.value = [];
   if (editorEls.composer) editorEls.composer.innerHTML = "";
@@ -1149,7 +1201,29 @@ watch(
             >
               <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
             </select>
-            <button class="send-round on" type="button" @click="sendMessage">↑</button>
+            <button
+              class="send-round on"
+              :class="{ stop: streaming }"
+              type="button"
+              :title="streaming ? '停止' : '发送'"
+              @click="streaming ? stopGenerating() : sendMessage()"
+            >
+              <span v-if="streaming" class="stop-spin"></span>
+              <span v-else>↑</span>
+            </button>
+          </div>
+          <div v-if="pendingApprovals.length" class="approval-overlay" @click.stop>
+            <div class="approval-overlay-title">⚠ 需要你的许可</div>
+            <div v-for="a in pendingApprovals" :key="a.id" class="approval-overlay-row">
+              <div class="approval-overlay-desc">
+                <strong>{{ a.toolName }}</strong>
+                <span v-if="a.reason" class="approval-overlay-reason">{{ a.reason }}</span>
+              </div>
+              <div class="approval-overlay-actions">
+                <button type="button" class="btn" @click="handleApprovalDecision(a, 'reject')">拒绝</button>
+                <button type="button" class="btn pri" @click="handleApprovalDecision(a, 'allow-once')">允许一次</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1158,23 +1232,6 @@ watch(
 
   <!-- 全局文件选择器（空态与 composer 共用） -->
   <input ref="fileInput" type="file" class="file-input" multiple @change="onPickFile" />
-
-  <!-- 权限审批浮层：Agent 请求执行某操作，需用户允许/拒绝 -->
-  <div v-if="pendingApprovals.length" class="approval-mask">
-    <div class="approval-card">
-      <div class="approval-title">⚠ 需要你的许可</div>
-      <div v-for="a in pendingApprovals" :key="a.id" class="approval-row">
-        <div class="approval-desc">
-          <strong>{{ a.toolName }}</strong>
-          <span v-if="a.reason" class="approval-reason">{{ a.reason }}</span>
-        </div>
-        <div class="approval-actions">
-          <button type="button" class="btn" @click="handleApprovalDecision(a, 'reject')">拒绝</button>
-          <button type="button" class="btn pri" @click="handleApprovalDecision(a, 'allow-once')">允许一次</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <div class="bar">
     <span class="ok">● DSH Runtime {{ runtime.phase === 'ready' ? '已连接' : '连接中' }}</span>
@@ -1276,8 +1333,9 @@ watch(
   cursor: pointer;
 }
 .mini-select:hover { color: var(--text); border-color: var(--accent); }
-.send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; }
+.send-round { margin-left: auto; width: 36px; height: 36px; border: 0; border-radius: 10px; background: #3a4150; color: #fff; cursor: pointer; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; }
 .send-round.on { background: var(--accent); }
+.send-round .stop-spin { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
 .sugs { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
 .sug { border: 1px solid var(--border); background: var(--bg-elev); color: var(--muted); border-radius: 99px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
 .sug:hover { color: var(--text); border-color: #3a4252; }
@@ -1329,25 +1387,25 @@ watch(
 .todo-caret { color: var(--muted); font-size: 11px; }
 .todo-list { border-top: 1px solid var(--border); padding: 6px 12px 8px; }
 .todo-item { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--text); font-size: 13px; }
-.todo-item .st { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; font-size: 11px; }
-.todo-item .st.done { color: var(--green); font-size: 12px; }
+.todo-item .st { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; border-radius: 50%; font-size: 12px; line-height: 1; }
+.todo-item .st.done { color: #0f1115; background: var(--green); font-weight: 800; }
 .todo-item .st.run { color: transparent; }
-.todo-item .st.wait { color: var(--muted); font-size: 12px; }
-.todo-item .st .spin { width: 11px; height: 11px; border: 2px solid rgba(108,140,255,.4); border-top-color: var(--accent); border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
+.todo-item .st.wait { color: var(--accent); }
+.todo-item .st .spin { width: 13px; height: 13px; border: 2px solid rgba(108,140,255,.35); border-top-color: var(--accent); border-radius: 50%; display: inline-block; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.todo-item .st .dash { width: 11px; height: 11px; border: 2px dashed var(--muted); border-radius: 50%; display: inline-block; }
+.todo-item .st .dash { width: 13px; height: 13px; border: 2px dashed var(--accent); border-radius: 50%; display: inline-block; }
 .todo-item .txt { line-height: 1.4; }
 .todo-item.completed .txt { color: var(--muted); text-decoration: line-through; }
 .todo-item.in_progress .txt { color: var(--text); }
 
-.approval-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 100; }
-.approval-card { width: 420px; max-width: 90vw; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
-.approval-title { font-size: 14px; font-weight: 700; margin-bottom: 12px; color: var(--text); }
-.approval-row { border-top: 1px solid var(--border); padding: 10px 0; }
-.approval-desc { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.approval-desc strong { color: var(--accent); font-size: 14px; }
-.approval-reason { color: var(--muted); font-size: 12px; }
-.approval-actions { display: flex; gap: 8px; justify-content: flex-end; }
+/* 权限审批覆盖层：铺满底部输入框，阻止输入；不影响切换会话/页面 */
+.approval-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 30; background: rgba(20,22,28,.92); border: 1px solid var(--border); border-radius: 18px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
+.approval-overlay-title { font-size: 13px; font-weight: 700; color: var(--amber); }
+.approval-overlay-row { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.approval-overlay-desc { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.approval-overlay-desc strong { color: var(--accent); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-overlay-reason { color: var(--muted); font-size: 12px; word-break: break-word; max-height: 52px; overflow: auto; }
+.approval-overlay-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .msg { display: flex; gap: 12px; margin-bottom: 16px; max-width: 78%; }
 .msg.human { margin-left: auto; flex-direction: row-reverse; }
 .msg .ma { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }

@@ -260,6 +260,32 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // conversations/:id/abort：中止当前运行的 Agent 任务（停止按钮）。
+  if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'abort') {
+    const id = rest[1]
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (method !== 'POST') {
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.abort !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      rt.abort(id)
+      writeJson(res, 200, { ok: true, conversationId: id, aborted: true })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'messages') {
     const id = rest[1]
     const conv = store.getConversation(id)
