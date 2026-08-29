@@ -399,9 +399,9 @@ function currentWorkspaceDir(): string {
 async function openAtMenu(filter: string) {
   await ensureConversationReady();
   // 会话候选：取已有 DSH session 的会话（@ 引用依赖后端按 DSH session id 读快照；
-  // 尚无 dshSessionId 的空会话无法被引用，不列入）。
+  // 尚无 dshSessionId 的空会话无法被引用，不列入）。排除当前会话自身（不可 self-reference）。
   const cands: AtCandidate[] = conversations.value
-    .filter((c) => c.dshSessionId)
+    .filter((c) => c.dshSessionId && c.id !== activeConvId.value)
     .map((c) => ({
       kind: "session" as const,
       label: c.title || "会话",

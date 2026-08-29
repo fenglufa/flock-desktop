@@ -15,24 +15,44 @@ let poller: number | undefined;
 // P5：禁用 WebView 原生右键菜单（reload / inspect element 等），
 // 选中文字时改为只提供「复制」。
 const ctxMenu = ref<{ x: number; y: number } | null>(null);
+// 右键时刻捕获的选中文本（点击“复制”菜单项后再取 getSelection 可能已失效）。
+let ctxMenuText = "";
 
 function onCtxMenu(e: MouseEvent) {
   e.preventDefault(); // 禁用原生菜单（含 Tauri/WKWebView 的 reload、inspect）
   const sel = window.getSelection();
   const text = sel?.toString().trim() ?? "";
-  // 仅在选中了文字时显示“复制”菜单
+  // 仅在选中了文字时显示“复制”菜单；并暂存选中文本供复制用
   ctxMenu.value = text ? { x: Math.min(e.clientX, window.innerWidth - 120), y: e.clientY } : null;
+  ctxMenuText = text;
 }
-function copySelected() {
-  const text = window.getSelection()?.toString() ?? "";
-  if (text) {
-    try {
-      navigator.clipboard?.writeText(text);
-    } catch {
-      /* clipboard API 不可用时忽略 */
-    }
-  }
+async function copySelected() {
+  const text = ctxMenuText;
   ctxMenu.value = null;
+  ctxMenuText = "";
+  if (!text) return;
+  try {
+    await navigator.clipboard?.writeText(text);
+    return;
+  } catch {
+    /* clipboard API 不可用/被拒（WKWebView 等），走下方 execCommand 兜底 */
+  }
+  copyViaTextarea(text);
+}
+/** 用临时 textarea + document.execCommand('copy') 兜底复制（兼容非安全上下文/WebView）。 */
+function copyViaTextarea(text: string) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch {
+    /* ignore */
+  }
+  document.body.removeChild(ta);
 }
 function closeCtxMenu() {
   ctxMenu.value = null;
