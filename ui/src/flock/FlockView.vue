@@ -808,6 +808,8 @@ async function confirmRename(id: string) {
 
 /** 发送一条消息（真实后端 + SSE 流式）。 */
 async function sendInboxText(content: string) {
+  // 记录本次发送的会话 id（函数作用域，catch/finally 也能读；避免错误写入切走的会话）。
+  let sendConvId: string | null = null;
   try {
     let conv = conversations.value.find((c) => c.id === activeConvId.value);
     const isNew = !conv;
@@ -877,6 +879,7 @@ async function sendInboxText(content: string) {
     streamTextByConv[conv.id] = "";
     todoList.value = [];
     const lastConv = conv;
+    sendConvId = lastConv.id;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
       if (ev.type === "proc") {
         applyProc(ev.proc);
@@ -906,13 +909,13 @@ async function sendInboxText(content: string) {
       }
     });
   } catch (e) {
-    // 用户主动点击“停止”：不报失败，保留已回复内容（streaming 已被 stopGenerating 复位）。
-    const stopped = activeStreamConv.value === null;
+    // 用户主动点击“停止”：不报失败，保留已回复内容（stopGenerating 已把 activeStreamConv 置 null）。
+    const stopped = activeStreamConv.value === null || activeStreamConv.value !== sendConvId;
     if (!stopped) {
-      // 真实失败仍要可见，绝不能静默（否则表现为「无任何反应」）。
-      (msgsByConv[activeConvId.value ?? ""] ??= []).push({
+      // 真实失败仍要可见（写入“发起本次发送的会话”，不污染当前切走的会话）。
+      (msgsByConv[sendConvId ?? ""] ??= []).push({
         id: `err-${Date.now()}`,
-        conversationId: activeConvId.value ?? "",
+        conversationId: sendConvId ?? "",
         role: "assistant",
         content: `⚠ 发送失败: ${e instanceof Error ? e.message : String(e)}`,
         createdAt: Date.now(),
@@ -920,7 +923,11 @@ async function sendInboxText(content: string) {
       console.error("send failed:", e);
     }
   } finally {
-    // 清理流式状态（保留已落库到 msgsByConv 的内容）。
+    // 清理本会话的流式状态；若 activeStreamConv 仍指向本会话（异常中止未清理）则复位，避免一直“运行中”。
+    if (sendConvId) {
+      delete streamTextByConv[sendConvId];
+      if (activeStreamConv.value === sendConvId) activeStreamConv.value = null;
+    }
     for (const cid of Object.keys(streamTextByConv)) {
       if (activeStreamConv.value === null || activeStreamConv.value !== cid) delete streamTextByConv[cid];
     }
