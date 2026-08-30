@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import GeneralSettings from "./GeneralSettings.vue";
 import ModelsSettings from "./ModelsSettings.vue";
+import RuntimeSettings from "./RuntimeSettings.vue";
 
 defineProps<{
   section: string;
@@ -38,9 +39,8 @@ function openDocument(path: string) {
         <h3>插件</h3>
         <p>插件配置与清单（S4 阶段实现）。</p>
       </div>
-      <div v-if="section === 'runtime'" class="sv-placeholder">
-        <h3>运行时</h3>
-        <p>DSH 运行状态与日志（S5 阶段实现）。</p>
+      <div v-if="section === 'runtime'">
+        <RuntimeSettings />
       </div>
     </div>
   </div>
