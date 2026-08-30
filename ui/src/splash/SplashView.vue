@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { useRuntimeStatus, setApiKey, startDsh, retryStart, quitApp } from "../runtime";
+import logo from "../assets/logo.png";
 
 const runtime = useRuntimeStatus();
 const inputKey = ref("");
@@ -56,11 +57,7 @@ async function onSkip() {
 
 <template>
   <main class="splash">
-    <div class="mark" aria-hidden="true">
-      <span class="dot dot-a"></span>
-      <span class="dot dot-b"></span>
-      <span class="dot dot-c"></span>
-    </div>
+    <img class="logo" :src="logo" alt="Flock" />
     <h1>Flock</h1>
     <p class="status">{{ statusText }}</p>
     <p class="detail">{{ subDetail }}</p>
@@ -97,11 +94,7 @@ async function onSkip() {
   color: #e8ecf7;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
-.mark { position: relative; width: 88px; height: 88px; margin-bottom: 20px; }
-.dot { position: absolute; background: #fff; border-radius: 50%; }
-.dot-a { width: 40px; height: 40px; left: 24px; top: 6px; }
-.dot-b { width: 26px; height: 26px; left: 8px; bottom: 12px; }
-.dot-c { width: 26px; height: 26px; right: 8px; bottom: 12px; }
+.logo { width: 88px; height: 88px; margin-bottom: 20px; object-fit: contain; }
 h1 { font-size: 28px; font-weight: 700; margin-bottom: 12px; }
 .status { font-size: 15px; font-weight: 500; min-height: 22px; }
 .detail {
