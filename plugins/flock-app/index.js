@@ -261,6 +261,22 @@ async function writeApiKey(ctx, ref, value) {
   }
 }
 
+/**
+ * 列出插件清单（只读）：经 ctx.pluginInventory.list() 取当前非 group 的 Loader 条目。
+ */
+function listPluginsSettings(ctx) {
+  const inv = ctx.get('pluginInventory')
+  if (!inv || typeof inv.list !== 'function') {
+    return { available: false, entries: [] }
+  }
+  try {
+    const { entries } = inv.list()
+    return { available: true, entries }
+  } catch {
+    return { available: false, entries: [] }
+  }
+}
+
 /** `/flock/v1/settings*` 分发。 */
 async function handleSettingsV1(ctx, rest, method, req, res) {
   // GET /flock/v1/settings/capabilities —— 各服务可用性
@@ -341,6 +357,12 @@ async function handleSettingsV1(ctx, rest, method, req, res) {
       return
     }
     writeJson(res, 200, { ok: true, ref })
+    return
+  }
+  // GET /flock/v1/settings/plugins —— 插件清单（只读）
+  if (rest.length === 1 && rest[0] === 'plugins') {
+    const r = listPluginsSettings(ctx)
+    writeJson(res, 200, { ok: true, available: r.available, entries: r.entries })
     return
   }
   writeJson(res, 404, { ok: false, error: { code: 'not-found' } })

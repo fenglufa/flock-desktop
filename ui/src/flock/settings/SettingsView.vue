@@ -2,6 +2,7 @@
 import GeneralSettings from "./GeneralSettings.vue";
 import ModelsSettings from "./ModelsSettings.vue";
 import RuntimeSettings from "./RuntimeSettings.vue";
+import PluginsSettings from "./PluginsSettings.vue";
 
 defineProps<{
   section: string;
@@ -35,9 +36,8 @@ function openDocument(path: string) {
         <h3>Agent 预设</h3>
         <p>预设 roster 管理：复制 / 删除 / 设为默认（S3 阶段实现）。</p>
       </div>
-      <div v-if="section === 'plugins'" class="sv-placeholder">
-        <h3>插件</h3>
-        <p>插件配置与清单（S4 阶段实现）。</p>
+      <div v-if="section === 'plugins'">
+        <PluginsSettings />
       </div>
       <div v-if="section === 'runtime'">
         <RuntimeSettings />

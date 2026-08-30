@@ -443,3 +443,18 @@ export function saveApiKey(ref: string, value: string): Promise<{ ok: boolean; r
   });
 }
 
+// —— 插件设置 Plugins（/flock/v1/settings/plugins）——
+export interface PluginEntryInfo {
+  entryId: string;
+  moduleName: string;
+  enabled: boolean;
+  fiberPhase?: string | null;
+}
+export function fetchSettingsPlugins(): Promise<{
+  ok: boolean;
+  available: boolean;
+  entries: PluginEntryInfo[];
+}> {
+  return json("/flock/v1/settings/plugins");
+}
+
