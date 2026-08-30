@@ -165,7 +165,8 @@ pub fn run() {
             commands::open_log_dir,
             commands::quit_app,
             commands::pick_directory,
-            commands::open_path
+            commands::open_path,
+            commands::set_window_background
         ])
         .setup(|app| {
             build_menu(app)?;

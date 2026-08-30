@@ -1705,7 +1705,7 @@ watch(
 .chrome { height: 36px; background: var(--bg-elev); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 14px; gap: 8px; font-size: 12px; color: var(--muted); }
 .shell { flex: 1; display: grid; grid-template-columns: 76px 292px 1fr; min-height: 0; height: 100%; }
 .nav { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 4px; }
-.brand { width: 60px; height: 40px; border-radius: 12px; background: linear-gradient(145deg,#1e2a44,#2a2240); display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #c3d0ff; letter-spacing: .02em; margin-bottom: 14px; }
+.brand { width: 60px; height: 40px; border-radius: 12px; background: var(--brand-grad); display: grid; place-items: center; font-weight: 800; font-size: 14px; color: var(--brand-text); letter-spacing: .02em; margin-bottom: 14px; }
 .nb { width: 56px; padding: 8px 0 6px; border: 0; background: 0; color: var(--muted); border-radius: 10px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10px; position: relative; }
 .nb:hover { background: rgba(255,255,255,.04); color: var(--text); }
 .nb.on { background: var(--soft); color: var(--accent); }

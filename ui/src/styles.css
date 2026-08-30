@@ -41,6 +41,8 @@
   --field-bg: #1a2338;
   --page-bg: #080a0e;
   --panel-shadow: rgba(0, 0, 0, 0.4);
+  --brand-grad: linear-gradient(145deg, #1e2a44, #2a2240);
+  --brand-text: #c3d0ff;
 }
 
 /* —— 浅色主题（force light） —— */
@@ -67,6 +69,8 @@
   --field-bg: #ffffff;
   --page-bg: #e8ebf3;
   --panel-shadow: rgba(20, 25, 40, 0.12);
+  --brand-grad: linear-gradient(145deg, #3b5bdb, #7c5ce6);
+  --brand-text: #ffffff;
 }
 
 /* —— 跟随系统（无 data-theme）：浅色系统下用浅色变量 —— */
@@ -94,6 +98,8 @@
     --field-bg: #ffffff;
     --page-bg: #e8ebf3;
     --panel-shadow: rgba(20, 25, 40, 0.12);
+  --brand-grad: linear-gradient(145deg, #3b5bdb, #7c5ce6);
+  --brand-text: #ffffff;
   }
 }
 

@@ -111,6 +111,29 @@ pub fn open_path(path: String) -> Result<(), String> {
     open_in_directory(&p)
 }
 
+/// Set the main window's background color (used by theme switching so the
+/// transparent title bar matches the current light/dark theme).
+/// Accepts a `#rrggbb` hex string (alpha fixed at opaque).
+#[tauri::command]
+pub fn set_window_background(app: AppHandle, color: String) -> Result<(), String> {
+    use tauri::Manager;
+    let h = color.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return Err(format!("invalid hex color: {color}"));
+    }
+    let hex = |i: usize| -> Result<u8, String> {
+        u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| format!("invalid hex color: {color}"))
+    };
+    let r = hex(0)?;
+    let g = hex(2)?;
+    let b = hex(4)?;
+    let Some(win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    win.set_background_color(Some(tauri::window::Color(r, g, b, 255)))
+        .map_err(|e| e.to_string())
+}
+
 /// Cross-platform "reveal directory" (Finder / Explorer / xdg-open).
 fn open_in_directory(dir: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
