@@ -1183,7 +1183,7 @@ watch(
   <div class="shell">
     <!-- 左侧图标导航 -->
     <nav class="nav">
-      <div class="brand">FL</div>
+      <div class="brand">Flock</div>
       <button
         v-for="m in (['inbox','dms','channels','boards','knowledge','agents'] as NavMode[])"
         :key="m"
@@ -1231,10 +1231,10 @@ watch(
           @click="mode === 'inbox' ? openExistingInbox(item) : switchMode(mode)"
         >
           <div class="aw">
-            <div class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent', fl: item.kind === 'flock' }">
+            <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
               {{ letter(item) }}
             </div>
-            <span v-if="item.status" class="st" :class="item.status"></span>
+            <span v-if="item.status && item.kind !== 'flock'" class="st" :class="item.status"></span>
           </div>
           <div class="ib">
             <div class="it">
@@ -1705,7 +1705,7 @@ watch(
 .chrome { height: 36px; background: var(--bg-elev); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 14px; gap: 8px; font-size: 12px; color: var(--muted); }
 .shell { flex: 1; display: grid; grid-template-columns: 76px 292px 1fr; min-height: 0; height: 100%; }
 .nav { background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 4px; }
-.brand { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(145deg,#6c8cff,#a78bfa); display: grid; place-items: center; font-weight: 800; font-size: 11px; margin-bottom: 14px; }
+.brand { width: 60px; height: 40px; border-radius: 12px; background: linear-gradient(145deg,#1e2a44,#2a2240); display: grid; place-items: center; font-weight: 800; font-size: 14px; color: #c3d0ff; letter-spacing: .02em; margin-bottom: 14px; }
 .nb { width: 56px; padding: 8px 0 6px; border: 0; background: 0; color: var(--muted); border-radius: 10px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 10px; position: relative; }
 .nb:hover { background: rgba(255,255,255,.04); color: var(--text); }
 .nb.on { background: var(--soft); color: var(--accent); }
@@ -1744,7 +1744,6 @@ watch(
 .av { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
 .av.ch { background: #1e2a44; color: var(--accent); }
 .av.ag { background: #2a2240; color: var(--agent); }
-.av.fl { background: linear-gradient(145deg,#6c8cff,#a78bfa); color: #fff; font-size: 10px; }
 .st { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--bg-list); }
 .st.idle { background: var(--green); } .st.wait { background: var(--amber); } .st.fail { background: var(--rose); }
 /* 运行中：绿色转圈动效（思考中效果） */
@@ -1967,8 +1966,8 @@ watch(
 .composer .box, .home .box { display: flex; flex-direction: column; height: 176px; }
 .composer .box .cta-editor, .home .box .cta-editor { flex: 1; min-height: 0; overflow-y: auto; }
 .composer .box .attach-bar, .home .box .attach-bar { flex-shrink: 0; max-height: 52px; overflow-y: auto; }
-/* 空态首页：保持 proj-btn 靠左，不被 flex 拉伸/居中 */
-.home .box .proj-btn { align-self: flex-start; text-align: left; }
+/* 空态首页：proj-btn 与提示文案(cta-editor)左对齐——框内左边距8px + 输入框左内边距14px = 22px */
+.home .box .proj-btn { align-self: flex-start; text-align: left; margin-left: 14px; }
 .attach-token { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: rgba(108,140,255,.16); color: #9db4ff; border: 1px solid rgba(108,140,255,.35); border-radius: 14px; padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
 .attach-name { overflow: hidden; text-overflow: ellipsis; }
 .attach-del { border: 0; background: transparent; color: #9db4ff; cursor: pointer; font-size: 14px; line-height: 1; padding: 0; opacity: .7; }
