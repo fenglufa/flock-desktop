@@ -75,6 +75,38 @@ function readableUserText(raw) {
 }
 
 /**
+ * 把 DSH 抛出的模型错误转成可读文案 + 规范 code。
+ * 对齐 dsh-llm 的规范错误码（QUOTA / INVALID_CREDENTIAL / CONTEXT_WINDOW_EXCEEDED / EMPTY_RESPONSE）：
+ * 官方适配器（如 dsh-llm-deepseek 的 isQuotaExceededError）已把 provider 原文归类为 code，
+ * 这里按 code + 原文匹配给出中文提示，避免把裸 `400: {...}` JSON 直接甩给用户。
+ */
+function friendlyModelError(err) {
+  const code = err?.code || ''
+  const raw = String(err?.message ?? err ?? '').trim()
+  const detail = raw.slice(0, 300)
+  if (
+    code === 'QUOTA' ||
+    /\binsufficient[\s_-]+(?:quota|balance|credits?)\b/i.test(raw) ||
+    /\b(?:balance|credits?)\s+(?:exhausted|depleted)\b/i.test(raw) ||
+    /\b(?:quota|usage[\s_-]+limit)\s+(?:exceeded|exhausted|reached)\b/i.test(raw)
+  ) {
+    return { code: code || 'QUOTA', message: `账户余额不足，请充值后重试（${detail}）` }
+  }
+  if (
+    code === 'INVALID_CREDENTIAL' ||
+    code === 'MISSING_CREDENTIAL' ||
+    /\b(?:api[_-]?key|invalid.*credential|unauthorized)\b/i.test(raw) ||
+    /(^|\s)(401|403)(\s|$)/.test(detail)
+  ) {
+    return { code: code || 'INVALID_CREDENTIAL', message: `API Key 无效或缺失，请在「设置 → 模型管理」中检查（${detail}）` }
+  }
+  if (code === 'CONTEXT_WINDOW_EXCEEDED' || /\bcontext[\s_-]*(?:length|window)\b/i.test(raw)) {
+    return { code: code || 'CONTEXT_WINDOW_EXCEEDED', message: `内容超出模型上下文长度，请精简内容或新建会话（${detail}）` }
+  }
+  return { code: code || 'unknown', message: detail || '对话出错' }
+}
+
+/**
  * 设置功能：读取/写入 DSH 各 host 服务（settings / permissionPresets / agentPresets）。
  * 只经 `ctx.get()` 惰性获取，不 import dsh 外部包（link 包隔离，见 flock-B1 §6.1）。
  * 命名空间：`agent-presets`（dsh-agent-presets 注册）、`permission`（dsh-permission-presets 注册）。
@@ -1061,7 +1093,8 @@ async function handleV1(ctx, store, req, res) {
         sse({ type: 'message_start', conversationId: id, userMessageId: userMsg.id })
         const done = (err) => {
           if (err) {
-            sse({ type: 'error', message: err.message ?? String(err), conversationId: id })
+            const fe = friendlyModelError(err)
+            sse({ type: 'error', code: fe.code, message: fe.message, conversationId: id })
           } else {
             sse({ type: 'message_end', conversationId: id })
             sse({ type: 'run_status', conversationId: id, status: 'idle' })
