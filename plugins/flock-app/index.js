@@ -74,6 +74,278 @@ function readableUserText(raw) {
     .trim()
 }
 
+/**
+ * 设置功能：读取/写入 DSH 各 host 服务（settings / permissionPresets / agentPresets）。
+ * 只经 `ctx.get()` 惰性获取，不 import dsh 外部包（link 包隔离，见 flock-B1 §6.1）。
+ * 命名空间：`agent-presets`（dsh-agent-presets 注册）、`permission`（dsh-permission-presets 注册）。
+ * 主题（ui-theme）无 host 注册，由前端本地持久化，后端只透传能力说明。
+ */
+
+/** 服务能力探测：各设置相关 host 服务是否可用。 */
+function settingsCapabilities(ctx) {
+  const cap = (svc) => !!ctx.get(svc)
+  return {
+    settings: !!ctx.get('settings'),
+    credentials: !!ctx.get('credentials'),
+    permissionPresets: !!ctx.get('permissionPresets'),
+    agentPresets: !!ctx.get('agentPresets'),
+  }
+}
+
+/** 默认权限预设：名字列表 + 当前默认值。permissionPresets 无 provider 时回落空。 */
+async function readPermission(ctx) {
+  const pp = ctx.get('permissionPresets')
+  if (!pp) {
+    return { available: false, names: [], defaultPreset: undefined, configuredPreset: undefined }
+  }
+  // names / defaultPreset 是 service getter 属性（非函数）。
+  let names = []
+  let defaultPreset
+  try { names = [...(pp.names ?? [])] } catch { names = [] }
+  try { defaultPreset = pp.defaultPreset } catch { defaultPreset = undefined }
+  // 当前存档的权限默认（permission 命名空间，若已注册则读；否则用服务默认）。
+  let configuredPreset
+  const settings = ctx.get('settings')
+  if (settings && typeof settings.get === 'function') {
+    try {
+      const v = settings.get('permission')
+      configuredPreset = v && typeof v === 'object' ? v.defaultPreset : undefined
+    } catch { /* 命名空间未注册/解析失败，忽略 */ }
+  }
+  return { available: names.length > 0, names, defaultPreset, configuredPreset }
+}
+
+/** 默认 Agent 预设：roster + 当前默认。 */
+async function readAgentPresets(ctx) {
+  const ap = ctx.get('agentPresets')
+  if (!ap || typeof ap.list !== 'function') {
+    return { available: false, presets: [], defaultPreset: undefined }
+  }
+  let all = []
+  try { all = await ap.list() } catch { all = [] }
+  const presets = all
+    .filter((p) => p && !p.broken)
+    .map((p) => ({ id: p.id, name: p.name ?? p.id, description: p.description ?? '' }))
+  let defaultPreset
+  const settings = ctx.get('settings')
+  if (settings && typeof settings.get === 'function') {
+    try {
+      const v = settings.get('agent-presets')
+      defaultPreset = v && typeof v === 'object' ? v.default : undefined
+    } catch { /* 忽略 */ }
+  }
+  return { available: presets.length > 0, presets, defaultPreset }
+}
+
+/** 打开配置文件：settings.prepareDocument() → 返回文档路径（由壳/前端决定如何打开）。 */
+async function openSettingsDocument(ctx) {
+  const settings = ctx.get('settings')
+  if (!settings || typeof settings.prepareDocument !== 'function') {
+    return { ok: false, code: 'no-settings', path: undefined }
+  }
+  try {
+    const path = await settings.prepareDocument()
+    if (!path) return { ok: false, code: 'no-document', path: undefined }
+    return { ok: true, path }
+  } catch (e) {
+    return { ok: false, code: 'open-failed', path: undefined, message: String(e) }
+  }
+}
+
+/**
+ * 写权限默认预设：经 settings.update('permission', { defaultPreset }) 持久化，
+ * 仅影响之后新建的会话。注意：permissionPresets.set 作用于当前会话，非默认，勿用。
+ */
+async function writePermissionDefault(ctx, preset) {
+  const settings = ctx.get('settings')
+  if (settings && typeof settings.update === 'function') {
+    try {
+      await settings.update('permission', { defaultPreset: preset })
+      return { ok: true }
+    } catch (e) {
+      const conflict = String(e?.code ?? e) === 'SETTINGS_CONFLICT'
+      return { ok: false, code: conflict ? 'conflict' : 'permission-write-failed', message: String(e), fallback: false }
+    }
+  }
+  return { ok: false, code: 'no-settings', message: 'settings 服务不可用' }
+}
+
+/** 写默认 Agent 预设：settings.update('agent-presets', { default }) 或 agentPresets.setDefault。 */
+async function writeAgentPresetDefault(ctx, id) {
+  const settings = ctx.get('settings')
+  if (settings && typeof settings.update === 'function') {
+    try {
+      await settings.update('agent-presets', { default: id })
+      return { ok: true }
+    } catch (e) {
+      const conflict = String(e?.code ?? e) === 'SETTINGS_CONFLICT'
+      return { ok: false, code: conflict ? 'conflict' : 'agent-preset-write-failed', message: String(e) }
+    }
+  }
+  // 兜底：agentPresets 若有 setDefault，走它。
+  const ap = ctx.get('agentPresets')
+  if (ap && typeof ap.setDefault === 'function') {
+    try {
+      await ap.setDefault(id)
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, code: 'agent-preset-write-failed', message: String(e) }
+    }
+  }
+  return { ok: false, code: 'no-settings', message: 'settings 服务不可用' }
+}
+
+/**
+ * 列出模型设置：llm 可配置 provider 目录 + 每个的凭据配置状态。
+ * 只透传 provider 元数据与凭据"已配置/缺失"状态，绝不返回 key 值。
+ */
+async function listModelsSettings(ctx) {
+  const llm = ctx.get('llm')
+  const creds = ctx.get('credentials')
+  const settings = ctx.get('settings')
+  const dir = llm && typeof llm.listConfigurableProviders === 'function'
+    ? llm.listConfigurableProviders()
+    : []
+  const providers = []
+  for (const entry of dir) {
+    const provider = entry.provider
+    // 该 provider 的 settings 命名空间（如 llm-deepseek）；读配置以取 baseURL 等服务端字段（不含 secret）。
+    let config = {}
+    if (settings && typeof settings.get === 'function' && entry.settingsNs) {
+      try {
+        const v = settings.get(entry.settingsNs)
+        if (v && typeof v === 'object') config = { ...config, ...v }
+      } catch { /* 忽略 */ }
+    }
+    // 凭据状态：ref 取 settings 记录的 apiKeyEnv，否则 deepseek-official 固定 DEEPSEEK_API_KEY，
+    // 再否则按 <ROUTE>_API_KEY 推导。
+    const ref = (typeof config.apiKeyEnv === 'string' && config.apiKeyEnv)
+      ? config.apiKeyEnv
+      : (provider === 'deepseek-official' ? 'DEEPSEEK_API_KEY' : deriveApiKeyRef(provider))
+    let configured = false
+    if (creds && typeof creds.describe === 'function' && ref) {
+      try {
+        const info = await creds.describe(ref)
+        configured = !!(info && info.configured)
+      } catch { configured = false }
+    }
+    providers.push({
+      provider,
+      displayName: entry.displayName ?? provider,
+      settingsNs: entry.settingsNs ?? null,
+      apiKeyRef: ref ?? null,
+      apiKeyConfigured: configured,
+      baseURL: typeof config.baseURL === 'string' ? config.baseURL : undefined,
+    })
+  }
+  return providers
+}
+
+/** 从 provider route 推导 API Key ref：小写转大写 + `_API_KEY`（deepseek-official → DEEPSEEK_API_KEY）。 */
+function deriveApiKeyRef(provider) {
+  if (typeof provider !== 'string' || !provider) return null
+  return provider.toUpperCase().replace(/[^A-Z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') + '_API_KEY'
+}
+
+/** 写 API Key（write-only，经 credentials.set；ref 由前端传入，服务端不回显值）。 */
+async function writeApiKey(ctx, ref, value) {
+  const creds = ctx.get('credentials')
+  if (!creds || typeof creds.set !== 'function') {
+    return { ok: false, code: 'no-credentials', message: 'credentials 服务不可用' }
+  }
+  try {
+    await creds.set(ref, value)
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, code: 'api-key-write-failed', message: String(e) }
+  }
+}
+
+/** `/flock/v1/settings*` 分发。 */
+async function handleSettingsV1(ctx, rest, method, req, res) {
+  // GET /flock/v1/settings/capabilities —— 各服务可用性
+  if (rest.length === 1 && rest[0] === 'capabilities') {
+    writeJson(res, 200, { ok: true, capabilities: settingsCapabilities(ctx) })
+    return
+  }
+  // GET /flock/v1/settings/general —— 主题 + 默认权限 + 默认 Agent 预设
+  if (rest.length === 1 && rest[0] === 'general') {
+    const permission = await readPermission(ctx)
+    const agentPresets = await readAgentPresets(ctx)
+    writeJson(res, 200, {
+      ok: true,
+      general: {
+        permission: { available: permission.available, options: permission.names, value: permission.configuredPreset },
+        agentPresets: { available: agentPresets.available, options: agentPresets.presets, value: agentPresets.defaultPreset },
+        theme: { available: false }, // Flock 主题由前端本地持久化
+      },
+    })
+    return
+  }
+  // PUT /flock/v1/settings/general/permission —— 设默认权限
+  if (rest.length === 2 && rest[0] === 'general' && rest[1] === 'permission') {
+    if (method !== 'PUT' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const preset = String(body.value ?? body.defaultPreset ?? '').trim()
+    if (!preset) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'value required' } }); return }
+    const r = await writePermissionDefault(ctx, preset)
+    if (!r.ok) {
+      writeJson(res, r.code === 'conflict' ? 409 : 502, { ok: false, error: { code: r.code, message: r.message } })
+      return
+    }
+    writeJson(res, 200, { ok: true, value: preset })
+    return
+  }
+  // PUT /flock/v1/settings/general/agent-preset —— 设默认 Agent 预设
+  if (rest.length === 2 && rest[0] === 'general' && rest[1] === 'agent-preset') {
+    if (method !== 'PUT' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const id = String(body.value ?? body.id ?? '').trim()
+    if (!id) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'value required' } }); return }
+    const r = await writeAgentPresetDefault(ctx, id)
+    if (!r.ok) {
+      writeJson(res, r.code === 'conflict' ? 409 : 502, { ok: false, error: { code: r.code, message: r.message } })
+      return
+    }
+    writeJson(res, 200, { ok: true, value: id })
+    return
+  }
+  // GET /flock/v1/settings/general/document —— 返回待打开的配置文件路径
+  if (rest.length === 2 && rest[0] === 'general' && rest[1] === 'document') {
+    const r = await openSettingsDocument(ctx)
+    if (!r.ok) { writeJson(res, r.code === 'no-settings' ? 503 : 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+    writeJson(res, 200, { ok: true, path: r.path })
+    return
+  }
+
+  // GET /flock/v1/settings/models —— 可配置 provider 列表 + 各凭据状态
+  if (rest.length === 1 && rest[0] === 'models') {
+    try {
+      const providers = await listModelsSettings(ctx)
+      writeJson(res, 200, { ok: true, providers })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'models-read-failed', message: String(e) } })
+    }
+    return
+  }
+  // PUT /flock/v1/settings/models/api-key —— 写某个 provider 的 API Key（write-only）
+  if (rest.length === 2 && rest[0] === 'models' && rest[1] === 'api-key') {
+    if (method !== 'PUT' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+    const body = await readJsonBody(req)
+    const ref = String(body.ref ?? '').trim()
+    const value = String(body.value ?? '').trim()
+    if (!ref || !value) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'ref & value required' } }); return }
+    const r = await writeApiKey(ctx, ref, value)
+    if (!r.ok) {
+      writeJson(res, 502, { ok: false, error: { code: r.code, message: r.message } })
+      return
+    }
+    writeJson(res, 200, { ok: true, ref })
+    return
+  }
+  writeJson(res, 404, { ok: false, error: { code: 'not-found' } })
+}
+
 /** `/flock/v1/...` 分发。ctx 供 POST messages 转发到 flock-runtime。 */
 async function handleV1(ctx, store, req, res) {
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -84,7 +356,7 @@ async function handleV1(ctx, store, req, res) {
   // 属跨源请求：本机 loopback + trust fence 已把关，这里放行浏览器 CORS。
   res.setHeader('access-control-allow-origin', '*')
   res.setHeader('access-control-allow-headers', 'content-type, accept')
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS')
   if (method === 'OPTIONS') {
     res.writeHead(204)
     res.end()
@@ -93,6 +365,15 @@ async function handleV1(ctx, store, req, res) {
 
   if (rest.length === 0 || (rest.length === 1 && rest[0] === 'health')) {
     writeJson(res, 200, { ok: true, service: 'flock-app' })
+    return
+  }
+
+  // settings：设置功能（capabilities / general / general/*）。
+  if (rest[0] === 'settings') {
+    // 顶层兜底：任何未捕获 rejection 都转 500，绝不冒泡干掉 DSH 进程。
+    handleSettingsV1(ctx, rest.slice(1), method, req, res).catch((e) => {
+      try { writeJson(res, 500, { ok: false, error: { code: 'settings-error', message: String(e) } }) } catch { /* res 已结束 */ }
+    })
     return
   }
 

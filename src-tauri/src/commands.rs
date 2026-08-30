@@ -100,6 +100,17 @@ pub fn quit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     Ok(())
 }
 
+/// Open a local file or directory with the system default application.
+/// Used by the Settings page ("打开配置文件") to reveal/open `settings.yaml`.
+#[tauri::command]
+pub fn open_path(path: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(path.trim());
+    if !p.exists() {
+        return Err(format!("路径不存在：{}", p.display()));
+    }
+    open_in_directory(&p)
+}
+
 /// Cross-platform "reveal directory" (Finder / Explorer / xdg-open).
 fn open_in_directory(dir: &std::path::Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]

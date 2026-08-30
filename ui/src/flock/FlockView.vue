@@ -3,6 +3,8 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick, reactive } from
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { views, type NavMode, type ListItem } from "./data";
 import { useRuntimeStatus, openLogDir, quitApp } from "../runtime";
+import SettingsNav from "./settings/SettingsNav.vue";
+import SettingsView from "./settings/SettingsView.vue";
 import {
   listConversations,
   createConversation,
@@ -60,6 +62,9 @@ const inboxStarted = ref(false);
 const homeInput = ref("");
 const composerInput = ref("");
 const userMenuOpen = ref(false);
+// 设置页（三栏）：settingsOpen 切中间栏与主区；settingsSection 驱动右侧详情。
+const settingsOpen = ref(false);
+const settingsSection = ref("general");
 const sessionTitle = ref("");
 
 // 真实后端数据（inbox 对话）
@@ -742,6 +747,7 @@ const currentMsgs = computed(() => {
 });
 
 function switchMode(m: NavMode) {
+  if (settingsOpen.value) settingsOpen.value = false;
   const prev = mode.value;
   mode.value = m;
   if (prev === "inbox" && m !== "inbox") {
@@ -769,6 +775,22 @@ function listItemClass(item: ListItem): string {
   if (mode.value === "inbox" && inboxStarted.value && item.active) return "item on";
   if (item.active && mode.value !== "inbox") return "item on";
   return "item";
+}
+
+// —— 设置页（三栏）——
+function openSettings() {
+  userMenuOpen.value = false;
+  settingsOpen.value = true;
+  settingsSection.value = "general";
+}
+function selectSettingsSection(key: string) {
+  settingsSection.value = key;
+}
+/** 打开一个配置文件路径（系统默认应用，如 `open settings.yaml`）。 */
+function openSettingsFile(path: string) {
+  invoke("open_path", { path }).catch((e) => {
+    console.error("open_path failed:", e);
+  });
 }
 
 function letter(item: ListItem): string {
@@ -1178,7 +1200,7 @@ watch(
         <button class="uav" type="button" @click.stop="userMenuOpen = !userMenuOpen">你</button>
         <div class="umenu" :class="{ show: userMenuOpen }" @click="userMenuOpen = false">
           <div class="card"><div class="n">你 · 5421</div><div class="e">you@flock.local · 本机</div></div>
-          <button type="button">设置</button>
+          <button type="button" @click.stop="openSettings">设置</button>
           <button type="button">个人资料</button>
           <button type="button" @click="openLogDir">打开日志目录</button>
           <button type="button" class="danger" @click="quitApp">退出 Flock</button>
@@ -1186,8 +1208,13 @@ watch(
       </div>
     </nav>
 
-    <!-- 中间列表 -->
-    <aside class="list">
+    <!-- 中间栏：设置页显示设置项导航，否则显示业务列表 -->
+    <SettingsNav
+      v-if="settingsOpen"
+      :active="settingsSection"
+      @select="selectSettingsSection"
+    />
+    <aside v-else class="list">
       <div class="lh">
         <h2>{{ current.title }}</h2>
         <button class="newbtn" type="button" @click="newItem">{{ current.newLabel }}</button>
@@ -1249,8 +1276,13 @@ watch(
       </div>
     </aside>
 
-    <!-- 主区 -->
-    <main class="main">
+    <!-- 主区：设置页显示设置详情，否则显示业务主区 -->
+    <SettingsView
+      v-if="settingsOpen"
+      :section="settingsSection"
+      @open-document="openSettingsFile"
+    />
+    <main v-else class="main">
       <div class="top" v-show="!(mode === 'inbox' && !inboxStarted)">
         <div class="tt"><span class="hash">{{ current.prefix }}</span><span>{{ titleName }}</span></div>
         <div class="pills" v-html="current.pills"></div>

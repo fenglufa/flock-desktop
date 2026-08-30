@@ -164,7 +164,8 @@ pub fn run() {
             commands::start_dsh,
             commands::open_log_dir,
             commands::quit_app,
-            commands::pick_directory
+            commands::pick_directory,
+            commands::open_path
         ])
         .setup(|app| {
             build_menu(app)?;

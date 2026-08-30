@@ -376,3 +376,70 @@ export function setSessionPermission(
   });
 }
 
+// —— 设置 Settings（设置页，/flock/v1/settings*）——
+export interface SettingsCapabilities {
+  settings: boolean;
+  credentials: boolean;
+  permissionPresets: boolean;
+  agentPresets: boolean;
+}
+export function fetchSettingsCapabilities(): Promise<{ ok: boolean; capabilities: SettingsCapabilities }> {
+  return json("/flock/v1/settings/capabilities");
+}
+
+export interface AgentPresetOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+export interface SettingsGeneral {
+  permission: {
+    available: boolean;
+    options: string[];
+    value?: string;
+  };
+  agentPresets: {
+    available: boolean;
+    options: AgentPresetOption[];
+    value?: string;
+  };
+  theme: { available: boolean };
+}
+export function fetchSettingsGeneral(): Promise<{ ok: boolean; general: SettingsGeneral }> {
+  return json("/flock/v1/settings/general");
+}
+export function saveDefaultPermission(value: string): Promise<{ ok: boolean; value: string }> {
+  return json("/flock/v1/settings/general/permission", {
+    method: "PUT",
+    body: JSON.stringify({ value }),
+  });
+}
+export function saveDefaultAgentPreset(value: string): Promise<{ ok: boolean; value: string }> {
+  return json("/flock/v1/settings/general/agent-preset", {
+    method: "PUT",
+    body: JSON.stringify({ value }),
+  });
+}
+export function fetchSettingsDocument(): Promise<{ ok: boolean; path?: string }> {
+  return json("/flock/v1/settings/general/document");
+}
+
+// —— 模型设置 Models（/flock/v1/settings/models*）——
+export interface ModelProviderInfo {
+  provider: string;
+  displayName: string;
+  settingsNs: string | null;
+  apiKeyRef: string | null;
+  apiKeyConfigured: boolean;
+  baseURL?: string;
+}
+export function fetchSettingsModels(): Promise<{ ok: boolean; providers: ModelProviderInfo[] }> {
+  return json("/flock/v1/settings/models");
+}
+export function saveApiKey(ref: string, value: string): Promise<{ ok: boolean; ref: string }> {
+  return json("/flock/v1/settings/models/api-key", {
+    method: "PUT",
+    body: JSON.stringify({ ref, value }),
+  });
+}
+
