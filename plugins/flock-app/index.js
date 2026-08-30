@@ -76,32 +76,65 @@ function readableUserText(raw) {
 
 /**
  * 把 DSH 抛出的模型错误转成可读文案 + 规范 code。
- * 对齐 dsh-llm 的规范错误码（QUOTA / INVALID_CREDENTIAL / CONTEXT_WINDOW_EXCEEDED / EMPTY_RESPONSE）：
- * 官方适配器（如 dsh-llm-deepseek 的 isQuotaExceededError）已把 provider 原文归类为 code，
- * 这里按 code + 原文匹配给出中文提示，避免把裸 `400: {...}` JSON 直接甩给用户。
+ * 对齐 dsh-llm / dsh-llm-deepseek 的规范错误分类（route on code，永不解析 message 分类）：
+ *   AUTH（401/403）· RATE_LIMIT（429）· QUOTA（额度/余额措辞）· CONTEXT_WINDOW_EXCEEDED ·
+ *   INVALID_REQUEST（400/413）· SERVER（5xx）· TIMEOUT · ABORTED · EMPTY_RESPONSE ·
+ *   INVALID_CREDENTIAL（key 格式无效）· MISSING_CREDENTIAL（缺 key）· NO_ADAPTER · HTTP_xxx
+ * 官方 httpErrorCode 的判定顺序：401/403→AUTH，413→INVALID_REQUEST，
+ * 额度措辞（isQuotaExceededError）→QUOTA，429→RATE_LIMIT，400+上下文措辞→CONTEXT_WINDOW_EXCEEDED，
+ * 400→INVALID_REQUEST，5xx→SERVER。这里对 AUTH 再做"需充值/解锁"语义细化（deposit/premium 等），
+ * 给用户比"访问被拒绝"更准确的提示。
  */
 function friendlyModelError(err) {
   const code = err?.code || ''
   const raw = String(err?.message ?? err ?? '').trim()
   const detail = raw.slice(0, 300)
-  if (
-    code === 'QUOTA' ||
-    /\binsufficient[\s_-]+(?:quota|balance|credits?)\b/i.test(raw) ||
-    /\b(?:balance|credits?)\s+(?:exhausted|depleted)\b/i.test(raw) ||
-    /\b(?:quota|usage[\s_-]+limit)\s+(?:exceeded|exhausted|reached)\b/i.test(raw)
-  ) {
-    return { code: code || 'QUOTA', message: `账户余额不足，请充值后重试（${detail}）` }
+  // 额度/余额不足措辞（与官方 isQuotaExceededError 对齐）。
+  const QUOTA_RE = /\binsufficient[\s_-]+(?:quota|balance|credits?)\b|\b(?:quota|usage[\s_-]+limit)[\s_-]+(?:exceeded|exhausted|reached)\b|\bexceed(?:ed|s)?[\s_-]+(?:your|the)?[\s_-]*current[\s_-]+quota\b|\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b|\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i
+  // 需充值/付费解锁措辞（AUTH 语义细化）。
+  const PAY_RE = /\b(?:deposit|recharge|top[\s_-]?up|premium|unlock|payment|billing|purchase|subscribe|quota|balance|credit)\b/i
+  // 上下文超长措辞（与官方 isContextWindowExceededError 对齐）。
+  const CTX_RE = /\b(?:maximum|max)?[\s_-]*(?:context[\s_-]*(?:length|window)|input|prompt|request|messages?)\b.{0,60}\b(?:exceed(?:ed|s)?|overflow(?:ed)?|too\s+(?:large|long)|limit)[\s_-]*(?:exceeded)?\b/i
+
+  if (code === 'QUOTA' || QUOTA_RE.test(raw)) {
+    return { code: 'QUOTA', message: `账户余额/额度不足，请充值后重试（${detail}）` }
   }
-  if (
-    code === 'INVALID_CREDENTIAL' ||
-    code === 'MISSING_CREDENTIAL' ||
-    /\b(?:api[_-]?key|invalid.*credential|unauthorized)\b/i.test(raw) ||
-    /(^|\s)(401|403)(\s|$)/.test(detail)
-  ) {
-    return { code: code || 'INVALID_CREDENTIAL', message: `API Key 无效或缺失，请在「设置 → 模型管理」中检查（${detail}）` }
+  const AUTH_RE = /\b(?:401|403|unauthorized|access[\s_-]+denied|forbidden)\b/i
+  if ((code === 'AUTH' || AUTH_RE.test(raw)) && PAY_RE.test(raw)) {
+    return { code: 'AUTH', message: `账户需要充值或未开通该模型的访问权限，请前往对应平台充值后重试（${detail}）` }
   }
-  if (code === 'CONTEXT_WINDOW_EXCEEDED' || /\bcontext[\s_-]*(?:length|window)\b/i.test(raw)) {
-    return { code: code || 'CONTEXT_WINDOW_EXCEEDED', message: `内容超出模型上下文长度，请精简内容或新建会话（${detail}）` }
+  if (code === 'AUTH' || AUTH_RE.test(raw)) {
+    return { code: 'AUTH', message: `访问被拒绝（认证/权限问题），请检查 API Key 是否正确或是否有权访问该模型（${detail}）` }
+  }
+  if (code === 'INVALID_CREDENTIAL') {
+    return { code: 'INVALID_CREDENTIAL', message: `API Key 格式无效，请在「设置 → 模型管理」中检查（${detail}）` }
+  }
+  if (code === 'MISSING_CREDENTIAL') {
+    return { code: 'MISSING_CREDENTIAL', message: `未配置 API Key，请在「设置 → 模型管理」中添加（${detail}）` }
+  }
+  if (code === 'CONTEXT_WINDOW_EXCEEDED' || CTX_RE.test(raw)) {
+    return { code: code === 'CONTEXT_WINDOW_EXCEEDED' ? 'CONTEXT_WINDOW_EXCEEDED' : 'CONTEXT_WINDOW_EXCEEDED', message: `内容超出模型上下文长度，请精简内容或新建会话（${detail}）` }
+  }
+  if (code === 'RATE_LIMIT') {
+    return { code: 'RATE_LIMIT', message: `请求过于频繁，触发限流，请稍后重试（${detail}）` }
+  }
+  if (code === 'INVALID_REQUEST') {
+    return { code: 'INVALID_REQUEST', message: `请求无效：内容或参数不被该模型接受，请调整后重试（${detail}）` }
+  }
+  if (code === 'SERVER') {
+    return { code: 'SERVER', message: `模型服务端错误，请稍后重试（${detail}）` }
+  }
+  if (code === 'TIMEOUT' || code === 'LLM_STREAM_IDLE_TIMEOUT') {
+    return { code: 'TIMEOUT', message: `模型响应超时，请重试（${detail}）` }
+  }
+  if (code === 'EMPTY_RESPONSE') {
+    return { code: 'EMPTY_RESPONSE', message: `模型未返回内容，请重试（${detail}）` }
+  }
+  if (code === 'NO_ADAPTER') {
+    return { code: 'NO_ADAPTER', message: `该模型没有可用的适配器，请在「设置 → 模型管理」中检查（${detail}）` }
+  }
+  if (code === 'ABORTED') {
+    return { code: 'ABORTED', message: '已中止' }
   }
   return { code: code || 'unknown', message: detail || '对话出错' }
 }
