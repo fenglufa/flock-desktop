@@ -205,8 +205,8 @@ function shortName(p: ModelProviderInfo): string {
   background: rgba(61, 214, 140, 0.12);
 }
 .ms-btn {
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   color: var(--text);
   font: inherit;
   font-size: 12.5px;
@@ -215,7 +215,7 @@ function shortName(p: ModelProviderInfo): string {
   cursor: pointer;
 }
 .ms-btn:hover {
-  background: #232833;
+  background: var(--ctrl-border-2);
 }
 .ms-btn.primary {
   background: var(--accent);
@@ -237,8 +237,8 @@ function shortName(p: ModelProviderInfo): string {
 }
 .ms-input {
   flex: 1;
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   border-radius: 5px;
   color: var(--text);
   font: inherit;

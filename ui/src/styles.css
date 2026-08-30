@@ -1,6 +1,24 @@
-/* Global Flock UI shell (used by FlockView). The Splash keeps its own scoped
-   styles. Variables mirror docs/index.html so the design stays consistent. */
+/* Flock UI 主题变量体系。
+   默认（无 html[data-theme]）= 跟随系统：浅色/深色由 prefers-color-scheme 决定。
+   也可由 html[data-theme="dark"|"light"] 强制。
+   语义变量说明：
+     --bg           页面主背景
+     --bg-elev      抬升面板（输入框容器）
+     --bg-sidebar   侧栏
+     --bg-list      列表栏
+     --border       分隔/描边
+     --text/--muted/--dim  文字层级
+     --ctrl-bg/--ctrl-bg-hover       控件底/悬停
+     --ctrl-border/--ctrl-border-2   控件描边/较弱描边
+     --field-bg                      输入框底
+*/
 :root {
+  --font: "Inter", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* —— 深色主题（默认 + force dark） —— */
+:root,
+:root[data-theme="dark"] {
   --bg: #0f1115;
   --bg-elev: #161a22;
   --bg-sidebar: #12151c;
@@ -16,7 +34,67 @@
   --rose: #f07178;
   --agent: #a78bfa;
   --human: #5ecfff;
-  --font: "Inter", "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ctrl-bg: #1b2029;
+  --ctrl-bg-hover: #232833;
+  --ctrl-border: #2b3240;
+  --ctrl-border-2: #232833;
+  --field-bg: #1a2338;
+  --page-bg: #080a0e;
+  --panel-shadow: rgba(0, 0, 0, 0.4);
+}
+
+/* —— 浅色主题（force light） —— */
+:root[data-theme="light"] {
+  --bg: #f4f6fb;
+  --bg-elev: #ffffff;
+  --bg-sidebar: #eceef5;
+  --bg-list: #f0f2f8;
+  --border: #d8dce8;
+  --text: #1c2333;
+  --muted: #5b6478;
+  --dim: #7a8398;
+  --accent: #3b5bdb;
+  --soft: rgba(59, 91, 219, 0.1);
+  --green: #1fa86a;
+  --amber: #b98507;
+  --rose: #d6455d;
+  --agent: #7c5ce6;
+  --human: #1877c4;
+  --ctrl-bg: #f0f2f8;
+  --ctrl-bg-hover: #e5e8f1;
+  --ctrl-border: #d8dce8;
+  --ctrl-border-2: #c9cedd;
+  --field-bg: #ffffff;
+  --page-bg: #e8ebf3;
+  --panel-shadow: rgba(20, 25, 40, 0.12);
+}
+
+/* —— 跟随系统（无 data-theme）：浅色系统下用浅色变量 —— */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --bg: #f4f6fb;
+    --bg-elev: #ffffff;
+    --bg-sidebar: #eceef5;
+    --bg-list: #f0f2f8;
+    --border: #d8dce8;
+    --text: #1c2333;
+    --muted: #5b6478;
+    --dim: #7a8398;
+    --accent: #3b5bdb;
+    --soft: rgba(59, 91, 219, 0.1);
+    --green: #1fa86a;
+    --amber: #b98507;
+    --rose: #d6455d;
+    --agent: #7c5ce6;
+    --human: #1877c4;
+    --ctrl-bg: #f0f2f8;
+    --ctrl-bg-hover: #e5e8f1;
+    --ctrl-border: #d8dce8;
+    --ctrl-border-2: #c9cedd;
+    --field-bg: #ffffff;
+    --page-bg: #e8ebf3;
+    --panel-shadow: rgba(20, 25, 40, 0.12);
+  }
 }
 
 * {
@@ -33,7 +111,7 @@ body,
 
 body {
   font-family: var(--font);
-  background: #080a0e;
+  background: var(--page-bg);
   color: var(--text);
   height: 100vh;
   overflow: hidden;

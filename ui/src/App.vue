@@ -3,6 +3,7 @@ import { ref, onMounted, onBeforeUnmount, watch } from "vue";
 import SplashView from "./splash/SplashView.vue";
 import FlockView from "./flock/FlockView.vue";
 import { fetchStatus, subscribeRuntimeEvents, useRuntimeStatus } from "./runtime";
+import { initTheme } from "./theme";
 
 type Stage = "splash" | "flock";
 
@@ -72,6 +73,7 @@ watch(
 );
 
 onMounted(async () => {
+  initTheme();
   // 全局拦截右键，阻止原生菜单冒出（reload / inspect）。
   document.addEventListener("contextmenu", onCtxMenu, true);
   document.addEventListener("pointerdown", closeCtxMenu);

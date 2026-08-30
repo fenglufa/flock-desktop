@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
+import { getThemePref, setThemePref, type ThemePref } from "../../theme";
 import {
   fetchSettingsGeneral,
   saveDefaultPermission,
@@ -24,7 +25,11 @@ const general = ref<SettingsGeneral>({
 
 const permissionValue = ref<string>("");
 const agentPresetValue = ref<string>("");
-const themeValue = ref<string>("dark");
+const themeValue = ref<ThemePref>(getThemePref());
+
+function onThemeChange() {
+  setThemePref(themeValue.value);
+}
 
 let loaded = false;
 
@@ -157,15 +162,15 @@ async function openDocument() {
       <div class="gs-row">
         <div class="gs-info">
           <div class="gs-title">主题</div>
-          <div class="gs-desc">界面外观（Flock 当前为本地深色外观）。</div>
+          <div class="gs-desc">界面外观，支持深色 / 浅色 / 跟随系统。</div>
         </div>
         <div class="gs-control">
-          <select v-model="themeValue" :disabled="!general.theme.available">
+          <select v-model="themeValue" @change="onThemeChange">
             <option value="dark">深色</option>
             <option value="light">浅色</option>
             <option value="system">跟随系统</option>
           </select>
-          <span class="gs-badge">本地</span>
+          <span class="gs-badge">已应用</span>
         </div>
       </div>
 
@@ -248,7 +253,7 @@ async function openDocument() {
 .gs-control select {
   min-width: 180px;
   background: var(--bg-elev);
-  border: 1px solid #2b3240;
+  border: 1px solid var(--ctrl-border);
   border-radius: 5px;
   color: var(--text);
   font: inherit;
@@ -266,15 +271,15 @@ async function openDocument() {
 .gs-badge {
   font-size: 11px;
   color: var(--dim);
-  background: #1b2029;
+  background: var(--ctrl-bg);
   padding: 3px 8px;
   border-radius: 4px;
   white-space: nowrap;
-  border: 1px solid #232833;
+  border: 1px solid var(--ctrl-border-2);
 }
 .gs-btn {
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   color: var(--text);
   font: inherit;
   font-size: 13px;
@@ -283,7 +288,7 @@ async function openDocument() {
   cursor: pointer;
 }
 .gs-btn:hover {
-  background: #232833;
+  background: var(--ctrl-border-2);
 }
 .gs-btn:disabled {
   opacity: 0.5;

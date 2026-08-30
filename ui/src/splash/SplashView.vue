@@ -105,7 +105,7 @@ h1 { font-size: 28px; font-weight: 700; margin-bottom: 12px; }
 .key-wizard label { display: block; font-size: 12.5px; color: #98a2c3; margin-bottom: 6px; }
 .key-wizard input {
   width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #2c3a5c;
-  background: #1a2338; color: #e8ecf7; font-size: 13px; outline: none;
+  background: var(--field-bg); color: #e8ecf7; font-size: 13px; outline: none;
 }
 .hint { margin: 6px 0 12px; font-size: 11.5px; color: #98a2c3; }
 .wizard-actions { display: flex; gap: 10px; }
@@ -113,7 +113,7 @@ h1 { font-size: 28px; font-weight: 700; margin-bottom: 12px; }
 .actions { margin-top: 20px; display: flex; gap: 10px; }
 .btn {
   padding: 9px 16px; border-radius: 8px; border: 1px solid transparent;
-  background: #1a2338; color: #e8ecf7; font-size: 13px; font-weight: 600; cursor: pointer;
+  background: var(--field-bg); color: #e8ecf7; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .btn:disabled { opacity: 0.6; cursor: default; }
 .btn-primary { background: linear-gradient(180deg, #4d6bfe, #2b3a8f); }

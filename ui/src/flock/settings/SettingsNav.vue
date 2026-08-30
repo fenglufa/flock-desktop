@@ -90,11 +90,11 @@ const sections: { key: SettingsSectionKey; label: string; icon: string; desc: st
   border: 1px solid transparent;
 }
 .sn-item:hover {
-  background: #1b2029;
+  background: var(--ctrl-bg);
 }
 .sn-item.on {
-  background: #1e2743;
-  border-color: #2b3240;
+  background: var(--ctrl-bg-hover);
+  border-color: var(--ctrl-border);
 }
 .sn-ico {
   font-size: 15px;

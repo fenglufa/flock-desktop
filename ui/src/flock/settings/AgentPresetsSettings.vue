@@ -210,8 +210,8 @@ async function setDefault(p: AgentPresetRosterItem) {
 .ap-tag {
   font-size: 10.5px;
   color: var(--muted);
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   padding: 2px 7px;
   border-radius: 4px;
   font-weight: 500;
@@ -234,8 +234,8 @@ async function setDefault(p: AgentPresetRosterItem) {
   flex-shrink: 0;
 }
 .ap-btn {
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   color: var(--text);
   font: inherit;
   font-size: 12.5px;
@@ -244,7 +244,7 @@ async function setDefault(p: AgentPresetRosterItem) {
   cursor: pointer;
 }
 .ap-btn:hover {
-  background: #232833;
+  background: var(--ctrl-border-2);
 }
 .ap-btn.danger:hover {
   border-color: var(--rose);
@@ -288,8 +288,8 @@ async function setDefault(p: AgentPresetRosterItem) {
 }
 .ap-input {
   width: 100%;
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   border-radius: 5px;
   color: var(--text);
   font: inherit;

@@ -178,8 +178,8 @@ async function refresh() {
   margin-top: 24px;
 }
 .rs-btn {
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   color: var(--text);
   font: inherit;
   font-size: 12.5px;
@@ -188,6 +188,6 @@ async function refresh() {
   cursor: pointer;
 }
 .rs-btn:hover {
-  background: #232833;
+  background: var(--ctrl-border-2);
 }
 </style>

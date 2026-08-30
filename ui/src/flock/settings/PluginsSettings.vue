@@ -104,7 +104,7 @@ function phaseLabel(p?: string | null): string {
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 3px;
-  background: #1b2029;
+  background: var(--ctrl-bg);
 }
 .ps-tab {
   border: 0;
@@ -131,8 +131,8 @@ function phaseLabel(p?: string | null): string {
 }
 .ps-search {
   width: 100%;
-  background: #1b2029;
-  border: 1px solid #2b3240;
+  background: var(--ctrl-bg);
+  border: 1px solid var(--ctrl-border);
   border-radius: 5px;
   color: var(--text);
   font: inherit;
@@ -154,9 +154,9 @@ function phaseLabel(p?: string | null): string {
   align-items: center;
   gap: 10px;
   padding: 9px 10px;
-  border: 1px solid #232833;
+  border: 1px solid var(--ctrl-border-2);
   border-radius: 7px;
-  background: #171c26;
+  background: var(--ctrl-bg);
 }
 .ps-dot {
   width: 8px;
