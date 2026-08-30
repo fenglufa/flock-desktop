@@ -477,6 +477,22 @@ export function deleteModelProvider(provider: string): Promise<{ ok: boolean; pr
     body: JSON.stringify({}),
   });
 }
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+}
+export function discoverModelModels(p: {
+  baseURL: string;
+  apiKey: string;
+  api: string;
+}): Promise<{ ok: boolean; models: DiscoveredModel[] }> {
+  return json("/flock/v1/settings/models/discover", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
+}
 
 // —— 插件设置 Plugins（/flock/v1/settings/plugins）——
 export interface PluginEntryInfo {

@@ -582,6 +582,28 @@ async function handleSettingsV1(ctx, rest, method, req, res) {
       writeJson(res, 200, { ok: true, provider: r.provider })
       return
     }
+    // POST /settings/models/discover —— 用 api地址+密钥+协议拉取可用模型（自定义提供方）
+    if (rest.length === 2 && rest[1] === 'discover') {
+      if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const body = await readJsonBody(req)
+      const baseURL = String(body.baseURL ?? '').trim()
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey : ''
+      const api = String(body.api ?? '').trim()
+      if (!baseURL) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'api 地址必填' } }); return }
+      const llm = ctx.get('llm')
+      if (!llm || typeof llm.discoverModels !== 'function') { writeJson(res, 503, { ok: false, error: { code: 'no-llm', message: 'llm 服务不可用' } }); return }
+      try {
+        const models = await llm.discoverModels('llm-pi-ai', {
+          baseURL,
+          apiKey: apiKey || undefined,
+          api: api || undefined,
+        })
+        writeJson(res, 200, { ok: true, models })
+      } catch (e) {
+        writeJson(res, 502, { ok: false, error: { code: 'discover-failed', message: String(e?.message ?? e) } })
+      }
+      return
+    }
     // DELETE /settings/models/:provider —— 删除已添加 provider
     if (rest.length === 2) {
       if (method !== 'DELETE' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
@@ -643,7 +665,7 @@ async function handleV1(ctx, store, req, res) {
   // 属跨源请求：本机 loopback + trust fence 已把关，这里放行浏览器 CORS。
   res.setHeader('access-control-allow-origin', '*')
   res.setHeader('access-control-allow-headers', 'content-type, accept')
-  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS')
+  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS')
   if (method === 'OPTIONS') {
     res.writeHead(204)
     res.end()

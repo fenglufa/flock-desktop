@@ -7,8 +7,10 @@ import {
   fetchModelsCatalog,
   addModelProvider,
   addCustomModelProvider,
+  discoverModelModels,
   type ModelProviderInfo,
   type CatalogProvider,
+  type DiscoveredModel,
 } from "../api";
 
 const loading = ref(true);
@@ -30,7 +32,12 @@ const cusName = ref("");
 const cusBaseUrl = ref("");
 const cusApi = ref("openai-completions");
 const cusKey = ref("");
-const cusModels = ref("");
+const cusModels = ref<{ id: string; name: string }[]>([]);
+const discovering = ref(false);
+const discoveredModels = ref<DiscoveredModel[]>([]);
+const addModelOpen = ref(false);
+const addModelId = ref("");
+const addModelName = ref("");
 const PROTOCOLS = [
   { value: "openai-completions", label: "openai-completions" },
   { value: "openai-responses", label: "openai-responses" },
@@ -40,6 +47,7 @@ const PROTOCOLS = [
 // —— 编辑（更新 API Key / 删除） ——
 const editingRef = ref<string | null>(null);
 const editKey = ref("");
+const deleteTarget = ref<ModelProviderInfo | null>(null);
 
 async function refresh() {
   loading.value = true;
@@ -88,6 +96,53 @@ async function confirmAddProvider() {
 }
 
 // —— 添加自定义提供方 ——
+async function fetchAvailableModels() {
+  if (!cusBaseUrl.value.trim()) {
+    error.value = "请先填写 API 地址";
+    return;
+  }
+  discovering.value = true;
+  error.value = "";
+  try {
+    const r = await discoverModelModels({
+      baseURL: cusBaseUrl.value.trim(),
+      apiKey: cusKey.value.trim(),
+      api: cusApi.value,
+    });
+    if (r.ok) {
+      discoveredModels.value = r.models ?? [];
+      if (!discoveredModels.value.length) error.value = "该端点未返回任何模型。";
+    } else {
+      error.value = "获取可用模型失败（后端可能未注册该协议）。";
+    }
+  } catch (e) {
+    error.value = `获取可用模型失败：${String(e)}`;
+  } finally {
+    discovering.value = false;
+  }
+}
+function toggleDiscovered(m: DiscoveredModel) {
+  const i = cusModels.value.findIndex((x) => x.id === m.id);
+  if (i >= 0) cusModels.value.splice(i, 1);
+  else cusModels.value.push({ id: m.id, name: m.name ?? m.id });
+}
+function openAddModel() {
+  addModelOpen.value = !addModelOpen.value;
+  addModelId.value = "";
+  addModelName.value = "";
+}
+function addManualModel() {
+  const id = addModelId.value.trim();
+  if (!id) return;
+  cusModels.value.push({ id, name: addModelName.value.trim() || id });
+  addModelId.value = "";
+  addModelName.value = "";
+  addModelOpen.value = false;
+}
+function removeCustomModel(i: number) {
+  cusModels.value.splice(i, 1);
+}
+
 async function confirmAddCustom() {
   adding.value = true;
   error.value = "";
@@ -98,7 +153,7 @@ async function confirmAddCustom() {
       baseURL: cusBaseUrl.value.trim(),
       api: cusApi.value,
       apiKey: cusKey.value.trim(),
-      models: cusModels.value.split(/[,，\s]+/).filter(Boolean),
+      models: cusModels.value.map((m) => m.id),
     });
     addFlow.value = null;
     cusProvider.value = "";
@@ -106,7 +161,8 @@ async function confirmAddCustom() {
     cusBaseUrl.value = "";
     cusApi.value = "openai-completions";
     cusKey.value = "";
-    cusModels.value = "";
+    cusModels.value = [];
+    discoveredModels.value = [];
     await refresh();
   } catch (e) {
     error.value = `创建提供方失败：${String(e)}`;
@@ -138,11 +194,16 @@ async function confirmEdit(p: ModelProviderInfo) {
   }
 }
 async function confirmDelete(p: ModelProviderInfo) {
-  if (!confirm(`删除提供方「${p.displayName}」？该操作会移除其配置与密钥。`)) return;
+  deleteTarget.value = p;
+}
+async function doDelete() {
+  const target = deleteTarget.value;
+  if (!target) return;
   adding.value = true;
   error.value = "";
+  deleteTarget.value = null;
   try {
-    await deleteModelProvider(p.provider);
+    await deleteModelProvider(target.provider);
     await refresh();
   } catch (e) {
     error.value = `删除失败：${String(e)}`;
@@ -168,7 +229,45 @@ function shortName(p: ModelProviderInfo): string {
     <div v-if="loading" class="hint">正在读取…</div>
 
     <template v-if="!loading">
-      <!-- 添加操作：始终显示在列表顶部 -->
+      <!-- 已配置 provider 列表 -->
+      <div v-if="providers.length" class="ms-list">
+        <div v-for="p in providers" :key="p.provider" class="ms-card">
+          <div class="ms-row">
+            <div class="ms-info">
+              <div class="ms-name">{{ shortName(p) }}</div>
+              <div class="ms-url" :title="p.baseURL">{{ p.baseURL || "—" }}</div>
+            </div>
+            <div class="ms-actions">
+              <span class="ms-status" :class="{ ok: p.apiKeyConfigured }">
+                {{ p.apiKeyConfigured ? "已配置" : "未配置" }}
+              </span>
+              <button type="button" class="ms-btn" @click="startEdit(p)">编辑</button>
+              <button type="button" class="ms-btn danger" @click="confirmDelete(p)">删除</button>
+            </div>
+          </div>
+          <!-- 编辑展开行 -->
+          <div v-if="editingRef === p.apiKeyRef" class="ms-edit">
+            <div class="ms-edit-row">
+              <input
+                v-model="editKey"
+                type="password"
+                placeholder="粘贴新的 API Key…"
+                spellcheck="false"
+                class="ms-input"
+                @keydown.enter.prevent="confirmEdit(p)"
+              />
+              <button type="button" class="ms-btn primary" :disabled="adding" @click="confirmEdit(p)">保存</button>
+              <button type="button" class="ms-btn" @click="editingRef = null">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="!addFlow" class="hint">
+        尚未添加任何提供方。点击下方“添加提供方”从目录选择，或“添加自定义提供方”手动配置。
+      </div>
+
+      <!-- 添加操作：位于列表下方 -->
       <div class="ms-addbar">
         <button type="button" class="ms-btn" @click="openAdd('provider')">
           + 添加提供方
@@ -212,28 +311,76 @@ function shortName(p: ModelProviderInfo): string {
           <input v-model="cusName" placeholder="如 Acme Gateway" />
         </div>
         <div class="ms-fld">
-          <label>api 地址</label>
+          <label>API 地址</label>
           <input v-model="cusBaseUrl" placeholder="https://…" spellcheck="false" />
         </div>
         <div class="ms-fld">
-          <label>api 协议</label>
+          <label>API 协议</label>
           <select v-model="cusApi">
             <option v-for="p in PROTOCOLS" :key="p.value" :value="p.value">{{ p.label }}</option>
           </select>
         </div>
         <div class="ms-fld">
-          <label>api 密钥</label>
+          <label>API 密钥</label>
           <input v-model="cusKey" type="password" placeholder="输入密钥…" spellcheck="false" />
         </div>
+
+        <!-- 模型目录 -->
         <div class="ms-fld">
-          <label>模型 ID（至少一个，逗号分隔）</label>
-          <input v-model="cusModels" placeholder="如 deepseek-chat, gpt-4o" spellcheck="false" />
+          <div class="ms-modelhead">
+            <span class="ms-model-title">模型目录</span>
+            <span class="ms-model-actions-inline">
+              <button type="button" class="ms-btn" :disabled="discovering" @click="fetchAvailableModels">
+                {{ discovering ? "获取中…" : "获取可用模型" }}
+              </button>
+              <button type="button" class="ms-btn" @click="openAddModel">添加模型</button>
+            </span>
+          </div>
+
+          <!-- 已选模型列表 -->
+          <div v-if="cusModels.length" class="ms-models">
+            <div v-for="(m, i) in cusModels" :key="m.id" class="ms-model">
+              <span class="ms-model-id">{{ m.id }}</span>
+              <span v-if="m.name && m.name !== m.id" class="ms-model-name">{{ m.name }}</span>
+              <button type="button" class="ms-del" title="删除" @click="removeCustomModel(i)">✕</button>
+            </div>
+          </div>
+          <div v-else class="ms-model-empty">尚未添加模型。可从端点获取，或手动添加。</div>
+
+          <!-- 获取结果（可点击选择） -->
+          <div v-if="discoveredModels.length" class="ms-discovered">
+            <div
+              v-for="m in discoveredModels"
+              :key="m.id"
+              class="ms-discovered-item"
+              :class="{ picked: cusModels.some((x) => x.id === m.id) }"
+              @click="toggleDiscovered(m)"
+            >
+              <span class="ms-check">{{ cusModels.some((x) => x.id === m.id) ? "☑" : "☐" }}</span>
+              <span class="ms-model-id">{{ m.id }}</span>
+              <span v-if="m.name && m.name !== m.id" class="ms-model-name">{{ m.name }}</span>
+            </div>
+          </div>
+
+          <!-- 手动添加模型行 -->
+          <div v-if="addModelOpen" class="ms-addmodel">
+            <div class="ms-addmodel-row">
+              <input v-model="addModelId" placeholder="模型 ID" spellcheck="false" class="ms-input" />
+              <input v-model="addModelName" placeholder="显示名称（可选）" class="ms-input" />
+            </div>
+            <div class="ms-addmodel-actions">
+              <button type="button" class="ms-btn primary" :disabled="!addModelId.trim()" @click="addManualModel">
+                确定
+              </button>
+              <button type="button" class="ms-btn" @click="addModelOpen = false">取消</button>
+            </div>
+          </div>
         </div>
         <div class="ms-form-actions">
           <button
             type="button"
             class="ms-btn primary"
-            :disabled="adding || !cusProvider || !cusBaseUrl || !cusModels.split(/[,，\s]+/).filter(Boolean).length"
+            :disabled="adding || !cusProvider || !cusBaseUrl || !cusModels.length"
             @click="confirmAddCustom"
           >
             创建提供方
@@ -242,44 +389,21 @@ function shortName(p: ModelProviderInfo): string {
         </div>
       </div>
 
-      <!-- 已配置 provider 列表 -->
-      <div v-if="providers.length" class="ms-list">
-        <div v-for="p in providers" :key="p.provider" class="ms-card">
-          <div class="ms-row">
-            <div class="ms-info">
-              <div class="ms-name">{{ shortName(p) }}</div>
-              <div class="ms-url" :title="p.baseURL">{{ p.baseURL || "—" }}</div>
-            </div>
-            <div class="ms-actions">
-              <span class="ms-status" :class="{ ok: p.apiKeyConfigured }">
-                {{ p.apiKeyConfigured ? "已配置" : "未配置" }}
-              </span>
-              <button type="button" class="ms-btn" @click="startEdit(p)">编辑</button>
-              <button type="button" class="ms-btn danger" @click="confirmDelete(p)">删除</button>
-            </div>
-          </div>
-          <!-- 编辑展开行 -->
-          <div v-if="editingRef === p.apiKeyRef" class="ms-edit">
-            <div class="ms-edit-row">
-              <input
-                v-model="editKey"
-                type="password"
-                placeholder="粘贴新的 API Key…"
-                spellcheck="false"
-                class="ms-input"
-                @keydown.enter.prevent="confirmEdit(p)"
-              />
-              <button type="button" class="ms-btn primary" :disabled="adding" @click="confirmEdit(p)">保存</button>
-              <button type="button" class="ms-btn" @click="editingRef = null">取消</button>
-            </div>
-          </div>
+    </template>
+
+    <!-- 删除确认弹窗 -->
+    <div v-if="deleteTarget" class="ms-modal">
+      <div class="ms-modal-box">
+        <h3>删除提供方</h3>
+        <p>确定删除「{{ deleteTarget.displayName }}」？该操作会移除其配置与 API 密钥。</p>
+        <div class="ms-modal-actions">
+          <button type="button" class="ms-btn primary danger" :disabled="adding" @click="doDelete">
+            删除
+          </button>
+          <button type="button" class="ms-btn" @click="deleteTarget = null">取消</button>
         </div>
       </div>
-
-      <div v-else-if="!addFlow" class="hint">
-        尚未添加任何提供方。点击上方“添加提供方”从目录选择，或“添加自定义提供方”手动配置。
-      </div>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -316,4 +440,29 @@ function shortName(p: ModelProviderInfo): string {
 .ms-input { flex: 1; background: var(--field-bg); border: 1px solid var(--ctrl-border); border-radius: 5px; color: var(--text); font: inherit; font-size: 13px; padding: 8px 10px; outline: none; }
 .ms-input:focus { border-color: var(--accent); }
 .hint { color: var(--muted); font-size: 13px; padding: 16px; }
+.ms-modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: grid; place-items: center; z-index: 80; }
+.ms-modal-box { width: 360px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 20px; color: var(--text); }
+.ms-modal-box h3 { font-size: 16px; margin: 0 0 8px; }
+.ms-modal-box p { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0 0 18px; }
+.ms-modal-actions { display: flex; gap: 10px; }
+.ms-btn.danger.primary { background: var(--rose); border-color: var(--rose); color: #fff; }
+.ms-modelhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.ms-model-title { font-size: 12px; color: var(--muted); }
+.ms-model-actions-inline { display: flex; gap: 8px; }
+.ms-models { display: flex; flex-direction: column; gap: 4px; }
+.ms-model { display: flex; align-items: center; gap: 8px; background: var(--bg-elev); border: 1px solid var(--ctrl-border); border-radius: 5px; padding: 6px 10px; font-size: 12.5px; }
+.ms-model-id { color: var(--text); font-weight: 500; }
+.ms-model-name { color: var(--dim); }
+.ms-del { border: 0; background: none; color: var(--dim); font-size: 12px; cursor: pointer; margin-left: auto; padding: 0 2px; }
+.ms-del:hover { color: var(--rose); }
+.ms-model-empty { font-size: 12px; color: var(--dim); padding: 4px 0; }
+.ms-discovered { margin-top: 8px; border: 1px solid var(--ctrl-border); border-radius: 6px; max-height: 180px; overflow: auto; background: var(--bg-elev); }
+.ms-discovered-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+.ms-discovered-item:last-child { border-bottom: none; }
+.ms-discovered-item:hover { background: var(--ctrl-bg-hover); }
+.ms-discovered-item.picked { background: var(--soft); }
+.ms-check { color: var(--accent); width: 14px; }
+.ms-addmodel { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.ms-addmodel-row { display: flex; gap: 8px; }
+.ms-addmodel-actions { display: flex; gap: 8px; margin-top: 8px; }
 </style>
