@@ -199,6 +199,40 @@ async function writeAgentPresetDefault(ctx, id) {
  * 列出模型设置：llm 可配置 provider 目录 + 每个的凭据配置状态。
  * 只透传 provider 元数据与凭据"已配置/缺失"状态，绝不返回 key 值。
  */
+/** 读取某 provider 的 settings 用户配置。
+ * deepseek-official 直读命名空间（llm-deepseek）；其它 pi-ai route 读 providers[route]。 */
+function readProviderConfig(ctx, entry) {
+  const settings = ctx.get('settings')
+  if (!settings || typeof settings.get !== 'function') return {}
+  try {
+    const v = settings.get(entry.settingsNs)
+    if (!v || typeof v !== 'object') return {}
+    if (entry.settingsNs === 'llm-pi-ai') {
+      const routes = v.providers && typeof v.providers === 'object' ? v.providers : {}
+      return routes[entry.provider] ?? {}
+    }
+    return v
+  } catch {
+    return {}
+  }
+}
+
+/** 判断某 provider 是否“已配置/已添加”：settings 用户层有对应配置，或凭据已配置。 */
+async function providerConfigured(ctx, entry, creds) {
+  const config = readProviderConfig(ctx, entry)
+  const hasProfile = Object.keys(config).length > 0
+  if (hasProfile) return true
+  // deepseek-official 未显式配置时，只要其默认 DEEPSEEK_API_KEY 已配置也算已配。
+  if (entry.provider === 'deepseek-official' && creds && typeof creds.describe === 'function') {
+    try {
+      const info = await creds.describe('DEEPSEEK_API_KEY')
+      return !!(info && info.configured)
+    } catch { return false }
+  }
+  return false
+}
+
+/** GET /settings/models —— 只返回已配置（已添加）的 provider。 */
 async function listModelsSettings(ctx) {
   const llm = ctx.get('llm')
   const creds = ctx.get('credentials')
@@ -209,37 +243,141 @@ async function listModelsSettings(ctx) {
   const providers = []
   for (const entry of dir) {
     const provider = entry.provider
-    // 该 provider 的 settings 命名空间（如 llm-deepseek）；读配置以取 baseURL 等服务端字段（不含 secret）。
-    let config = {}
-    if (settings && typeof settings.get === 'function' && entry.settingsNs) {
-      try {
-        const v = settings.get(entry.settingsNs)
-        if (v && typeof v === 'object') config = { ...config, ...v }
-      } catch { /* 忽略 */ }
-    }
-    // 凭据状态：ref 取 settings 记录的 apiKeyEnv，否则 deepseek-official 固定 DEEPSEEK_API_KEY，
-    // 再否则按 <ROUTE>_API_KEY 推导。
+    if (!(await providerConfigured(ctx, entry, creds))) continue
+    const config = readProviderConfig(ctx, entry)
     const ref = (typeof config.apiKeyEnv === 'string' && config.apiKeyEnv)
       ? config.apiKeyEnv
       : (provider === 'deepseek-official' ? 'DEEPSEEK_API_KEY' : deriveApiKeyRef(provider))
-    let configured = false
+    let apiKeyConfigured = false
     if (creds && typeof creds.describe === 'function' && ref) {
       try {
         const info = await creds.describe(ref)
-        configured = !!(info && info.configured)
-      } catch { configured = false }
+        apiKeyConfigured = !!(info && info.configured)
+      } catch { apiKeyConfigured = false }
     }
     providers.push({
       provider,
-      displayName: entry.displayName ?? provider,
+      displayName: config.displayName ?? entry.displayName ?? provider,
       settingsNs: entry.settingsNs ?? null,
       apiKeyRef: ref ?? null,
-      apiKeyConfigured: configured,
+      apiKeyConfigured,
       baseURL: typeof config.baseURL === 'string' ? config.baseURL : undefined,
     })
   }
   return providers
 }
+
+/** GET /settings/models/catalog —— 尚未添加的 provider（供“添加提供方”下拉）。 */
+async function listModelsCatalog(ctx) {
+  const llm = ctx.get('llm')
+  const creds = ctx.get('credentials')
+  const dir = llm && typeof llm.listConfigurableProviders === 'function'
+    ? llm.listConfigurableProviders()
+    : []
+  const catalog = []
+  for (const entry of dir) {
+    if (await providerConfigured(ctx, entry, creds)) continue
+    catalog.push({ provider: entry.provider, displayName: entry.displayName ?? entry.provider })
+  }
+  return catalog
+}
+
+/**
+ * 添加提供方（“添加提供方”下拉）：写对应命名空间 profile（仅 apiKeyEnv）+ 凭据。
+ * deepseek-official → llm-deepseek；其它 → llm-pi-ai.providers[route]。
+ */
+async function addProvider(ctx, body) {
+  const provider = String(body.provider ?? '').trim()
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  const settings = ctx.get('settings')
+  const creds = ctx.get('credentials')
+  if (!provider) return { ok: false, code: 'bad-request', message: 'provider required' }
+  if (provider === 'deepseek-official') {
+    if (settings && typeof settings.update === 'function') {
+      try { await settings.update('llm-deepseek', { apiKeyEnv: 'DEEPSEEK_API_KEY' }) }
+      catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+    }
+  } else {
+    const ref = deriveApiKeyRef(provider)
+    if (settings && typeof settings.update === 'function') {
+      try {
+        await settings.update('llm-pi-ai', { providers: { [provider]: { apiKeyEnv: ref } } })
+      } catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+    }
+  }
+  if (apiKey) {
+    const ref = provider === 'deepseek-official' ? 'DEEPSEEK_API_KEY' : deriveApiKeyRef(provider)
+    if (creds && typeof creds.set === 'function') {
+      try { await creds.set(ref, apiKey) } catch (e) { return { ok: false, code: 'key-write-failed', message: String(e) } }
+    }
+  }
+  return { ok: true, provider }
+}
+
+/**
+ * 添加自定义提供方：写 llm-pi-ai.providers[route] = { displayName, baseURL, api, apiKeyEnv, models }。
+ */
+async function addCustomProvider(ctx, body) {
+  const provider = String(body.provider ?? '').trim()
+  if (!provider || !/^[a-z][a-z0-9-]*$/.test(provider)) {
+    return { ok: false, code: 'bad-provider-id', message: 'Provider ID 需以小写字母开头，仅含小写字母/数字/连字符' }
+  }
+  const displayName = String(body.displayName ?? '').trim() || provider
+  const baseURL = String(body.baseURL ?? '').trim()
+  const api = String(body.api ?? '').trim()
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  if (!baseURL) return { ok: false, code: 'bad-request', message: 'api 地址必填' }
+  if (!['openai-completions', 'openai-responses', 'anthropic-messages'].includes(api)) {
+    return { ok: false, code: 'bad-protocol', message: 'api 协议无效' }
+  }
+  // 模型至少一个（pi-ai 无 catalog 的路由需显式 models）。
+  const models = Array.isArray(body.models) && body.models.length
+    ? body.models.map((m) => ({ id: String(m ?? '').trim() })).filter((m) => m.id)
+    : []
+  if (!models.length) return { ok: false, code: 'models-required', message: '自定义提供方至少需要一个模型 ID' }
+  const ref = deriveApiKeyRef(provider)
+  const profile = { displayName, baseURL, api, apiKeyEnv: ref, models }
+  const settings = ctx.get('settings')
+  if (settings && typeof settings.update === 'function') {
+    try {
+      await settings.update('llm-pi-ai', { providers: { [provider]: profile } })
+    } catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+  }
+  if (apiKey) {
+    const creds = ctx.get('credentials')
+    if (creds && typeof creds.set === 'function') {
+      try { await creds.set(ref, apiKey) } catch (e) { return { ok: false, code: 'key-write-failed', message: String(e) } }
+    }
+  }
+  return { ok: true, provider }
+}
+
+/** 删除已添加的 provider：deepseek → unset llm-deepseek 相关；pi-ai → unset providers[route]；并清派生态凭据。 */
+async function removeProvider(ctx, provider) {
+  const settings = ctx.get('settings')
+  const creds = ctx.get('credentials')
+  const s = provider === 'deepseek-official' ? 'llm-deepseek' : 'llm-pi-ai'
+  if (settings && typeof settings.mutate === 'function') {
+    try {
+      if (provider === 'deepseek-official') {
+        // 深 deepseek 只回落到默认（apikeyEnv），不清 baseURL；用 unset apiKeyEnv 回默认即可。
+        // 更彻底：unset 整个命名空间用户层会丢 baseURL——这里仅 unset providers 针对 pi-ai。
+      }
+      const ops = provider === 'deepseek-official'
+        ? [{ op: 'set', path: ['apiKeyEnv'], value: 'DEEPSEEK_API_KEY' }]
+        : [{ op: 'unset', path: ['providers', provider] }]
+      await settings.mutate(s, ops)
+    } catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+  }
+  // 清理派生态凭据（幂等）
+  const ref = provider === 'deepseek-official' ? 'DEEPSEEK_API_KEY' : deriveApiKeyRef(provider)
+  if (creds && typeof creds.unset === 'function') {
+    try { await creds.unset(ref) } catch { /* 忽略 */ }
+  }
+  return { ok: true, provider }
+}
+
+/** GET /settings/models/catalog 内部分发辅助：把 provider 判定带 cache（简单起见逐项判）。 */
 
 /** 从 provider route 推导 API Key ref：小写转大写 + `_API_KEY`（deepseek-official → DEEPSEEK_API_KEY）。 */
 function deriveApiKeyRef(provider) {
@@ -393,28 +531,66 @@ async function handleSettingsV1(ctx, rest, method, req, res) {
   }
 
   // GET /flock/v1/settings/models —— 可配置 provider 列表 + 各凭据状态
-  if (rest.length === 1 && rest[0] === 'models') {
-    try {
-      const providers = await listModelsSettings(ctx)
-      writeJson(res, 200, { ok: true, providers })
-    } catch (e) {
-      writeJson(res, 502, { ok: false, error: { code: 'models-read-failed', message: String(e) } })
-    }
-    return
-  }
-  // PUT /flock/v1/settings/models/api-key —— 写某个 provider 的 API Key（write-only）
-  if (rest.length === 2 && rest[0] === 'models' && rest[1] === 'api-key') {
-    if (method !== 'PUT' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
-    const body = await readJsonBody(req)
-    const ref = String(body.ref ?? '').trim()
-    const value = String(body.value ?? '').trim()
-    if (!ref || !value) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'ref & value required' } }); return }
-    const r = await writeApiKey(ctx, ref, value)
-    if (!r.ok) {
-      writeJson(res, 502, { ok: false, error: { code: r.code, message: r.message } })
+  if (rest[0] === 'models') {
+    // GET /settings/models —— 已配置（已添加）的 provider
+    if (rest.length === 1) {
+      try {
+        const providers = await listModelsSettings(ctx)
+        writeJson(res, 200, { ok: true, providers })
+      } catch (e) {
+        writeJson(res, 502, { ok: false, error: { code: 'models-read-failed', message: String(e) } })
+      }
       return
     }
-    writeJson(res, 200, { ok: true, ref })
+    // GET /settings/models/catalog —— 尚未添加的 provider（下拉）
+    if (rest.length === 2 && rest[1] === 'catalog') {
+      try {
+        const catalog = await listModelsCatalog(ctx)
+        writeJson(res, 200, { ok: true, providers: catalog })
+      } catch (e) {
+        writeJson(res, 502, { ok: false, error: { code: 'catalog-read-failed', message: String(e) } })
+      }
+      return
+    }
+    // PUT /settings/models/api-key —— 直接写某 provider 的 API Key（编辑时用）
+    if (rest.length === 2 && rest[1] === 'api-key') {
+      if (method !== 'PUT' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const body = await readJsonBody(req)
+      const ref = String(body.ref ?? '').trim()
+      const value = String(body.value ?? '').trim()
+      if (!ref || !value) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'ref & value required' } }); return }
+      const r = await writeApiKey(ctx, ref, value)
+      if (!r.ok) { writeJson(res, 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, ref })
+      return
+    }
+    // POST /settings/models/add —— 添加提供方（下拉 + API Key）
+    if (rest.length === 2 && rest[1] === 'add') {
+      if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const body = await readJsonBody(req)
+      const r = await addProvider(ctx, body)
+      if (!r.ok) { writeJson(res, r.code === 'bad-request' ? 400 : 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, provider: r.provider })
+      return
+    }
+    // POST /settings/models/custom —— 添加自定义提供方
+    if (rest.length === 2 && rest[1] === 'custom') {
+      if (method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const body = await readJsonBody(req)
+      const r = await addCustomProvider(ctx, body)
+      if (!r.ok) { writeJson(res, r.code === 'bad-request' || r.code === 'bad-provider-id' || r.code === 'bad-protocol' || r.code === 'models-required' ? 400 : 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, provider: r.provider })
+      return
+    }
+    // DELETE /settings/models/:provider —— 删除已添加 provider
+    if (rest.length === 2) {
+      if (method !== 'DELETE' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const r = await removeProvider(ctx, rest[1])
+      if (!r.ok) { writeJson(res, 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, provider: rest[1] })
+      return
+    }
+    writeJson(res, 404, { ok: false, error: { code: 'not-found' } })
     return
   }
   // GET /flock/v1/settings/plugins —— 插件清单（只读）

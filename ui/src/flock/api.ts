@@ -443,6 +443,41 @@ export function saveApiKey(ref: string, value: string): Promise<{ ok: boolean; r
   });
 }
 
+// —— 模型管理：添加提供方 / 添加自定义 / 删除 ——
+export interface CatalogProvider {
+  provider: string;
+  displayName: string;
+}
+export function fetchModelsCatalog(): Promise<{ ok: boolean; providers: CatalogProvider[] }> {
+  return json("/flock/v1/settings/models/catalog");
+}
+export function addModelProvider(provider: string, apiKey: string): Promise<{ ok: boolean; provider: string }> {
+  return json("/flock/v1/settings/models/add", {
+    method: "POST",
+    body: JSON.stringify({ provider, apiKey }),
+  });
+}
+export interface CustomProviderPayload {
+  provider: string;
+  displayName: string;
+  baseURL: string;
+  api: string;
+  apiKey: string;
+  models: string[];
+}
+export function addCustomModelProvider(p: CustomProviderPayload): Promise<{ ok: boolean; provider: string }> {
+  return json("/flock/v1/settings/models/custom", {
+    method: "POST",
+    body: JSON.stringify(p),
+  });
+}
+export function deleteModelProvider(provider: string): Promise<{ ok: boolean; provider: string }> {
+  return json(`/flock/v1/settings/models/${provider}`, {
+    method: "DELETE",
+    body: JSON.stringify({}),
+  });
+}
+
 // —— 插件设置 Plugins（/flock/v1/settings/plugins）——
 export interface PluginEntryInfo {
   entryId: string;
