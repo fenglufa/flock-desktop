@@ -271,7 +271,7 @@ const modelGroups = computed(() => {
 });
 /** 提供方显示名。 */
 const providerLabel = (p: string) => (p === "deepseek-official" ? "DeepSeek（官方）" : p);
-const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
+const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "" });
 const presetsList = ref<AgentPresetInfo[]>([]);
 const homePreset = ref("");
 const workspacesList = ref<AgentWorkspaceInfo[]>([]);
@@ -296,7 +296,7 @@ const convPermission = ref<string | null>(null);
 async function loadConvMeta(conversationId: string) {
   try {
     const m = await fetchSessionModel(conversationId);
-    if (m.ok) convModel.value = { ...m.model, reasoningEffort: m.model.reasoningEffort ?? "high" };
+    if (m.ok) convModel.value = { ...m.model, reasoningEffort: m.model.reasoningEffort ?? "" };
   } catch (e) {
     console.error("load session model failed:", e);
   }
@@ -1146,7 +1146,7 @@ onMounted(() => {
         if (c.config.model) {
           homeModel.value = {
             ...c.config.model,
-            reasoningEffort: c.config.model.reasoningEffort ?? "high",
+            reasoningEffort: c.config.model.reasoningEffort ?? "",
           };
         }
       }
