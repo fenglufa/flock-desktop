@@ -2,8 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import {
   fetchSettingsModels,
-  saveApiKey,
-  deleteModelProvider,
+  updateModelProvider,  deleteModelProvider,
   fetchModelsCatalog,
   addModelProvider,
   addCustomModelProvider,
@@ -61,6 +60,10 @@ const PROTOCOLS = [
 // —— 编辑（更新 API Key / 删除） ——
 const editingRef = ref<string | null>(null);
 const editKey = ref("");
+const editTarget = ref<ModelProviderInfo | null>(null);
+const editName = ref("");
+const editBaseUrl = ref("");
+const editApi = ref("openai-completions");
 const deleteTarget = ref<ModelProviderInfo | null>(null);
 
 async function refresh() {
@@ -111,18 +114,18 @@ async function confirmAddProvider() {
 
 // —— 添加自定义提供方 ——
 async function fetchAvailableModels() {
-  if (!cusBaseUrl.value.trim()) {
+  const isEdit = !!editTarget.value;
+  const baseUrl = (isEdit ? editBaseUrl.value : cusBaseUrl.value).trim();
+  const api = isEdit ? editApi.value : cusApi.value;
+  const key = isEdit ? editKey.value : cusKey.value;
+  if (!baseUrl) {
     error.value = "请先填写 API 地址";
     return;
   }
   discovering.value = true;
   error.value = "";
   try {
-    const r = await discoverModelModels({
-      baseURL: cusBaseUrl.value.trim(),
-      apiKey: cusKey.value.trim(),
-      api: cusApi.value,
-    });
+    const r = await discoverModelModels({ baseURL: baseUrl, apiKey: key, api });
     if (r.ok) {
       discoveredModels.value = r.models ?? [];
       if (!discoveredModels.value.length) error.value = "该端点未返回任何模型。";
@@ -194,20 +197,33 @@ async function confirmAddCustom() {
 function startEdit(p: ModelProviderInfo) {
   error.value = "";
   editingRef.value = editingRef.value === p.apiKeyRef ? null : p.apiKeyRef;
+  editTarget.value = p;
+  editName.value = p.displayName ?? "";
+  editBaseUrl.value = p.baseURL ?? "";
+  editApi.value = p.api ?? "openai-completions";
   editKey.value = "";
+  cusModels.value = (p.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id }));
+  manualModels.value = (p.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id }));
+  discoveredModels.value = [];
 }
-async function confirmEdit(p: ModelProviderInfo) {
-  const value = editKey.value.trim();
-  if (!p.apiKeyRef || !value) return;
+async function confirmEdit() {
+  const t = editTarget.value;
+  if (!t) return;
   adding.value = true;
   error.value = "";
   try {
-    await saveApiKey(p.apiKeyRef, value);
+    await updateModelProvider(t.provider, {
+      displayName: editName.value.trim(),
+      baseURL: editBaseUrl.value.trim(),
+      api: editApi.value,
+      apiKey: editKey.value.trim(),
+      models: cusModels.value.map((m) => m.id),
+    });
     editingRef.value = null;
-    editKey.value = "";
+    editTarget.value = null;
     await refresh();
   } catch (e) {
-    error.value = `更新 ${p.displayName} 失败：${String(e)}`;
+    error.value = `更新 ${t.displayName} 失败：${String(e)}`;
   } finally {
     adding.value = false;
   }
@@ -264,18 +280,64 @@ function shortName(p: ModelProviderInfo): string {
               <button type="button" class="ms-btn danger" @click="confirmDelete(p)">删除</button>
             </div>
           </div>
-          <!-- 编辑展开行 -->
+          <!-- 编辑展开行：展示完整信息 -->
           <div v-if="editingRef === p.apiKeyRef" class="ms-edit">
-            <div class="ms-edit-row">
-              <input
-                v-model="editKey"
-                type="password"
-                placeholder="粘贴新的 API Key…"
-                spellcheck="false"
-                class="ms-input"
-                @keydown.enter.prevent="confirmEdit(p)"
-              />
-              <button type="button" class="ms-btn primary" :disabled="adding" @click="confirmEdit(p)">保存</button>
+            <div class="ms-fld">
+              <label>Provider ID</label>
+              <input :value="p.provider" disabled />
+            </div>
+            <div class="ms-fld">
+              <label>显示名称</label>
+              <input v-model="editName" />
+            </div>
+            <div class="ms-fld">
+              <label>API 地址</label>
+              <input v-model="editBaseUrl" placeholder="https://…" spellcheck="false" />
+            </div>
+            <div class="ms-fld">
+              <label>API 协议</label>
+              <select v-model="editApi">
+                <option v-for="pr in PROTOCOLS" :key="pr.value" :value="pr.value">{{ pr.label }}</option>
+              </select>
+            </div>
+            <div class="ms-fld">
+              <label>API 密钥</label>
+              <input v-model="editKey" type="password" placeholder="留空不修改，或粘贴新密钥…" spellcheck="false" />
+            </div>
+            <div class="ms-fld">
+              <div class="ms-modelhead">
+                <span class="ms-model-title">模型目录</span>
+                <span class="ms-model-actions-inline">
+                  <button type="button" class="ms-btn" :disabled="discovering" @click="fetchAvailableModels">
+                    {{ discovering ? "获取中…" : "获取可用模型" }}
+                  </button>
+                  <button type="button" class="ms-btn" @click="openAddModel">添加模型</button>
+                </span>
+              </div>
+              <div v-if="modelGrid.length" class="ms-grid">
+                <div
+                  v-for="m in modelGrid"
+                  :key="m.id"
+                  class="ms-cell"
+                  :class="{ selected: m.selected }"
+                  @click="toggleDiscovered({ id: m.id, name: m.name })"
+                >
+                  <span class="ms-cell-check">{{ m.selected ? "☑" : "☐" }}</span>
+                  <span class="ms-cell-id">{{ m.id }}</span>
+                  <span v-if="m.name && m.name !== m.id" class="ms-cell-name">{{ m.name }}</span>
+                  <button
+                    v-if="m.source === 'manual'"
+                    type="button"
+                    class="ms-cell-del"
+                    title="删除"
+                    @click.stop="removeCustomModel(m)"
+                  >✕</button>
+                </div>
+              </div>
+              <div v-else class="ms-model-empty">尚未选择模型。</div>
+            </div>
+            <div class="ms-form-actions">
+              <button type="button" class="ms-btn primary" :disabled="adding" @click="confirmEdit">保存</button>
               <button type="button" class="ms-btn" @click="editingRef = null">取消</button>
             </div>
           </div>

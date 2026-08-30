@@ -255,6 +255,7 @@ async function listModelsSettings(ctx) {
         apiKeyConfigured = !!(info && info.configured)
       } catch { apiKeyConfigured = false }
     }
+    const modelsArr = Array.isArray(config.models) ? config.models : []
     providers.push({
       provider,
       displayName: config.displayName ?? entry.displayName ?? provider,
@@ -262,6 +263,11 @@ async function listModelsSettings(ctx) {
       apiKeyRef: ref ?? null,
       apiKeyConfigured,
       baseURL: typeof config.baseURL === 'string' ? config.baseURL : undefined,
+      api: typeof config.api === 'string' ? config.api : undefined,
+      models: modelsArr.map((m) => ({
+        id: typeof m === 'object' && m ? String(m.id ?? '') : String(m ?? ''),
+        name: typeof m === 'object' && m && typeof m.name === 'string' ? m.name : undefined,
+      })),
     })
   }
   return providers
@@ -397,6 +403,47 @@ async function writeApiKey(ctx, ref, value) {
   } catch (e) {
     return { ok: false, code: 'api-key-write-failed', message: String(e) }
   }
+}
+
+/**
+ * 更新已添加 provider 的完整配置（编辑）：deepseek 更新 baseURL/apiKeyEnv，pi-ai route 更新 profile。
+ */
+async function updateProvider(ctx, provider, body) {
+  const settings = ctx.get('settings')
+  const creds = ctx.get('credentials')
+  const displayName = String(body.displayName ?? '').trim()
+  const baseURL = Array.isArray(body) ? undefined : String(body.baseURL ?? '').trim()
+  const api = String(body.api ?? '').trim()
+  const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+  const models = Array.isArray(body.models) ? body.models.map((x) => String(x ?? '').trim()).filter(Boolean) : []
+  const ref = provider === 'deepseek-official' ? 'DEEPSEEK_API_KEY' : deriveApiKeyRef(provider)
+
+  if (provider === 'deepseek-official') {
+    const patch = { apiKeyEnv: 'DEEPSEEK_API_KEY' }
+    if (baseURL) patch.baseURL = baseURL
+    if (settings && typeof settings.update === 'function') {
+      try { await settings.update('llm-deepseek', patch) }
+      catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+    }
+  } else {
+    const profile = { apiKeyEnv: ref }
+    if (displayName) profile.displayName = displayName
+    if (baseURL) profile.baseURL = baseURL
+    if (api) profile.api = api
+    if (models.length) profile.models = models.map((id) => ({ id }))
+    if (settings && typeof settings.update === 'function') {
+      try { await settings.update('llm-pi-ai', { providers: { [provider]: profile } }) }
+      catch (e) { return { ok: false, code: 'settings-write-failed', message: String(e) } }
+    }
+  }
+
+  if (apiKey) {
+    if (creds && typeof creds.set === 'function') {
+      try { await creds.set(ref, apiKey) }
+      catch (e) { return { ok: false, code: 'key-write-failed', message: String(e) } }
+    }
+  }
+  return { ok: true, provider }
 }
 
 /**
@@ -602,6 +649,14 @@ async function handleSettingsV1(ctx, rest, method, req, res) {
       } catch (e) {
         writeJson(res, 502, { ok: false, error: { code: 'discover-failed', message: String(e?.message ?? e) } })
       }
+      return
+    }
+    // PUT /settings/models/:provider —— 编辑完整配置（名称/地址/协议/密钥/模型）
+    if (rest.length === 2 && method === 'PUT') {
+      const body = await readJsonBody(req)
+      const r = await updateProvider(ctx, rest[1], body)
+      if (!r.ok) { writeJson(res, 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, provider: rest[1] })
       return
     }
     // DELETE /settings/models/:provider —— 删除已添加 provider

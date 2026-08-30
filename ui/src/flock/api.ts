@@ -432,6 +432,8 @@ export interface ModelProviderInfo {
   apiKeyRef: string | null;
   apiKeyConfigured: boolean;
   baseURL?: string;
+  api?: string;
+  models?: { id: string; name?: string }[];
 }
 export function fetchSettingsModels(): Promise<{ ok: boolean; providers: ModelProviderInfo[] }> {
   return json("/flock/v1/settings/models");
@@ -475,6 +477,21 @@ export function deleteModelProvider(provider: string): Promise<{ ok: boolean; pr
   return json(`/flock/v1/settings/models/${provider}`, {
     method: "DELETE",
     body: JSON.stringify({}),
+  });
+}
+export function updateModelProvider(
+  provider: string,
+  p: {
+    displayName?: string;
+    baseURL?: string;
+    api?: string;
+    apiKey?: string;
+    models?: string[];
+  },
+): Promise<{ ok: boolean; provider: string }> {
+  return json(`/flock/v1/settings/models/${provider}`, {
+    method: "PUT",
+    body: JSON.stringify(p),
   });
 }
 export interface DiscoveredModel {
