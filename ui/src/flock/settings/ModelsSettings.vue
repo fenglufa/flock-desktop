@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
 import {
   fetchSettingsModels,
   saveApiKey,
@@ -38,6 +38,20 @@ const discoveredModels = ref<DiscoveredModel[]>([]);
 const addModelOpen = ref(false);
 const addModelId = ref("");
 const addModelName = ref("");
+// 手动添加的模型（用于在网格中显示直至删除），与 cusModels 一致但独立记录来源。
+const manualModels = ref<{ id: string; name: string }[]>([]);
+// 模型目录网格候选：手动 + 获取到的，去重；selected 反映是否在 cusModels。
+const modelGrid = computed(() => {
+  const map = new Map<string, { id: string; name: string; source: string }>();
+  for (const m of manualModels.value) map.set(m.id, { id: m.id, name: m.name, source: "manual" });
+  for (const m of discoveredModels.value) {
+    if (!map.has(m.id)) map.set(m.id, { id: m.id, name: m.name ?? m.id, source: "discovered" });
+  }
+  return [...map.values()].map((m) => ({
+    ...m,
+    selected: cusModels.value.some((c) => c.id === m.id),
+  }));
+});
 const PROTOCOLS = [
   { value: "openai-completions", label: "openai-completions" },
   { value: "openai-responses", label: "openai-responses" },
@@ -134,13 +148,18 @@ function openAddModel() {
 function addManualModel() {
   const id = addModelId.value.trim();
   if (!id) return;
-  cusModels.value.push({ id, name: addModelName.value.trim() || id });
+  const name = addModelName.value.trim() || id;
+  if (!cusModels.value.some((c) => c.id === id)) {
+    cusModels.value.push({ id, name });
+    manualModels.value.push({ id, name });
+  }
   addModelId.value = "";
   addModelName.value = "";
   addModelOpen.value = false;
 }
-function removeCustomModel(i: number) {
-  cusModels.value.splice(i, 1);
+function removeCustomModel(m: { id: string }) {
+  cusModels.value = cusModels.value.filter((c) => c.id !== m.id);
+  manualModels.value = manualModels.value.filter((c) => c.id !== m.id);
 }
 
 async function confirmAddCustom() {
@@ -337,30 +356,28 @@ function shortName(p: ModelProviderInfo): string {
             </span>
           </div>
 
-          <!-- 已选模型列表 -->
-          <div v-if="cusModels.length" class="ms-models">
-            <div v-for="(m, i) in cusModels" :key="m.id" class="ms-model">
-              <span class="ms-model-id">{{ m.id }}</span>
-              <span v-if="m.name && m.name !== m.id" class="ms-model-name">{{ m.name }}</span>
-              <button type="button" class="ms-del" title="删除" @click="removeCustomModel(i)">✕</button>
-            </div>
-          </div>
-          <div v-else class="ms-model-empty">尚未添加模型。可从端点获取，或手动添加。</div>
-
-          <!-- 获取结果（可点击选择） -->
-          <div v-if="discoveredModels.length" class="ms-discovered">
+          <!-- 模型目录网格：手动 + 获取到的，直接勾选，勾选状态即反映于方格 -->
+          <div v-if="modelGrid.length" class="ms-grid">
             <div
-              v-for="m in discoveredModels"
+              v-for="m in modelGrid"
               :key="m.id"
-              class="ms-discovered-item"
-              :class="{ picked: cusModels.some((x) => x.id === m.id) }"
-              @click="toggleDiscovered(m)"
+              class="ms-cell"
+              :class="{ selected: m.selected }"
+              @click="toggleDiscovered({ id: m.id, name: m.name })"
             >
-              <span class="ms-check">{{ cusModels.some((x) => x.id === m.id) ? "☑" : "☐" }}</span>
-              <span class="ms-model-id">{{ m.id }}</span>
-              <span v-if="m.name && m.name !== m.id" class="ms-model-name">{{ m.name }}</span>
+              <span class="ms-cell-check">{{ m.selected ? "☑" : "☐" }}</span>
+              <span class="ms-cell-id">{{ m.id }}</span>
+              <span v-if="m.name && m.name !== m.id" class="ms-cell-name">{{ m.name }}</span>
+              <button
+                v-if="m.source === 'manual'"
+                type="button"
+                class="ms-cell-del"
+                title="删除"
+                @click.stop="removeCustomModel(m)"
+              >✕</button>
             </div>
           </div>
+          <div v-else-if="!addModelOpen" class="ms-model-empty">尚未添加模型。可从端点获取，或手动添加。</div>
 
           <!-- 手动添加模型行 -->
           <div v-if="addModelOpen" class="ms-addmodel">
@@ -462,6 +479,15 @@ function shortName(p: ModelProviderInfo): string {
 .ms-discovered-item:hover { background: var(--ctrl-bg-hover); }
 .ms-discovered-item.picked { background: var(--soft); }
 .ms-check { color: var(--accent); width: 14px; }
+.ms-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 6px; }
+.ms-cell { display: flex; align-items: center; gap: 6px; border: 1px solid var(--ctrl-border); border-radius: 7px; padding: 8px 10px; cursor: pointer; background: var(--bg-elev); }
+.ms-cell:hover { background: var(--ctrl-bg-hover); }
+.ms-cell.selected { background: var(--soft); border-color: var(--accent); }
+.ms-cell-check { color: var(--accent); width: 14px; flex-shrink: 0; }
+.ms-cell-id { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ms-cell-name { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ms-cell-del { border: 0; background: none; color: var(--dim); font-size: 12px; cursor: pointer; margin-left: auto; padding: 0 2px; flex-shrink: 0; }
+.ms-cell-del:hover { color: var(--rose); }
 .ms-addmodel { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
 .ms-addmodel-row { display: flex; gap: 8px; }
 .ms-addmodel-actions { display: flex; gap: 8px; margin-top: 8px; }
