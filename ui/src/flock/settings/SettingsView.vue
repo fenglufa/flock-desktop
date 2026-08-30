@@ -4,6 +4,8 @@ import ModelsSettings from "./ModelsSettings.vue";
 import RuntimeSettings from "./RuntimeSettings.vue";
 import PluginsSettings from "./PluginsSettings.vue";
 import AgentPresetsSettings from "./AgentPresetsSettings.vue";
+import UpdatesSection from "./UpdatesSection.vue";
+import AboutSection from "./AboutSection.vue";
 
 defineProps<{
   section: string;
@@ -24,7 +26,7 @@ function openDocument(path: string) {
     <div class="sv-top">
       <div class="sv-tt">设置</div>
       <div class="sv-sub">
-        {{ { general: "通用设置", models: "模型", agentPresets: "Agent 预设", plugins: "插件", runtime: "运行时" }[section] ?? "设置" }}
+        {{ { general: "通用设置", models: "模型管理", agentPresets: "Agent 预设", plugins: "插件管理", runtime: "运行状态", updates: "更新软件", about: "关于 Flock" }[section] ?? "设置" }}
       </div>
     </div>
 
@@ -41,6 +43,12 @@ function openDocument(path: string) {
       </div>
       <div v-if="section === 'runtime'">
         <RuntimeSettings />
+      </div>
+      <div v-if="section === 'updates'">
+        <UpdatesSection />
+      </div>
+      <div v-if="section === 'about'">
+        <AboutSection />
       </div>
     </div>
   </div>

@@ -13,14 +13,18 @@ export type SettingsSectionKey =
   | "models"
   | "agentPresets"
   | "plugins"
-  | "runtime";
+  | "runtime"
+  | "updates"
+  | "about";
 
 const sections: { key: SettingsSectionKey; label: string; icon: string; desc: string }[] = [
   { key: "general", label: "通用设置", icon: "⚙", desc: "主题 / 权限 / 预设" },
-  { key: "models", label: "模型", icon: "◈", desc: "Provider / API Key / 模型" },
+  { key: "models", label: "模型管理", icon: "◈", desc: "Provider / API Key / 模型" },
   { key: "agentPresets", label: "Agent 预设", icon: "♧", desc: "预设 roster 管理" },
-  { key: "plugins", label: "插件", icon: "⊞", desc: "插件配置与清单" },
-  { key: "runtime", label: "运行时", icon: "◉", desc: "DSH 运行状态 / 日志" },
+  { key: "plugins", label: "插件管理", icon: "⊞", desc: "插件配置与清单" },
+  { key: "runtime", label: "运行状态", icon: "◉", desc: "DSH 运行状态 / 日志" },
+  { key: "updates", label: "更新软件", icon: "↻", desc: "检查并应用新版本" },
+  { key: "about", label: "关于 Flock", icon: "ⓘ", desc: "版本 / 协议 / 反馈" },
 ];
 </script>
 
