@@ -259,6 +259,18 @@ async function handleApprovalDecision(d: PendingApproval, decision: "allow-once"
 // B2：模型 / 推理 / 权限（空态所选 = 将创建会话的配置）
 const cfg = ref<FlockConfig | null>(null);
 const catalog = ref<ModelCatalog | null>(null);
+/** 按提供方分组的模型目录（供模型下拉分类显示）。 */
+const modelGroups = computed(() => {
+  const models = catalog.value?.models ?? [];
+  const map = new Map<string, { provider: string; models: typeof models }>();
+  for (const m of models) {
+    if (!map.has(m.provider)) map.set(m.provider, { provider: m.provider, models: [] });
+    map.get(m.provider)!.models.push(m);
+  }
+  return [...map.values()];
+});
+/** 提供方显示名。 */
+const providerLabel = (p: string) => (p === "deepseek-official" ? "DeepSeek（官方）" : p);
 const homeModel = ref<ModelSelection>({ provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
 const presetsList = ref<AgentPresetInfo[]>([]);
 const homePreset = ref("");
@@ -304,6 +316,24 @@ async function setConvModel(sel: ModelSelection) {
   } catch (e) {
     console.error("select model failed:", e);
   }
+}
+
+/** 解析复合模型值 "provider::modelId"。 */
+function splitModelKey(k: string): { provider: string; model: string } {
+  const i = k.indexOf("::");
+  return i >= 0
+    ? { provider: k.slice(0, i), model: k.slice(i + 2) }
+    : { provider: "deepseek-official", model: k };
+}
+/** 新建会话模型下拉选择：同步 provider 与 model。 */
+function onHomeModelChange(v: string) {
+  const { provider, model } = splitModelKey(v);
+  homeModel.value = { ...homeModel.value, provider, model };
+}
+/** 当前会话模型下拉选择：同步 provider 与 model。 */
+function onConvModelChange(v: string) {
+  const { provider, model } = splitModelKey(v);
+  setConvModel({ provider, model, reasoningEffort: convModel.value?.reasoningEffort });
 }
 
 async function setConvPermission(preset: string) {
@@ -1383,9 +1413,15 @@ watch(
                   <option value="">默认</option>
                   <option v-for="r in catalog?.reasoningEfforts ?? ['off','low','high','max']" :key="r" :value="r">{{ rLabel[r] ?? r }}</option>
                 </select>
-                <select v-model="homeModel.model" class="mini-select" title="模型">
-                  <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
-                  <option v-if="!(catalog?.models?.length)" value="deepseek-v4-flash">DeepSeek-V4-Flash</option>
+                <select class="mini-select" title="模型" style="max-width:140px"
+                  :value="homeModel.provider + '::' + homeModel.model"
+                  @change="onHomeModelChange(($event.target as HTMLSelectElement).value)">
+                  <template v-for="g in modelGroups" :key="g.provider">
+                    <optgroup :label="providerLabel(g.provider)">
+                      <option v-for="m in g.models" :key="'h' + g.provider + ':' + m.id" :value="g.provider + '::' + m.id">{{ m.name }}</option>
+                    </optgroup>
+                  </template>
+                  <option v-if="!catalog?.models?.length" value="deepseek-official::deepseek-v4-flash">DeepSeek-V4-Flash</option>
                 </select>
                 <button class="send-round on" type="button" @click="startInbox()">↑</button>
               </div>
@@ -1589,10 +1625,14 @@ watch(
             <select
               class="mini-select"
               title="模型"
-              :value="convModel?.model ?? ''"
-              @change="setConvModel({ provider: 'deepseek-official', model: ($event.target as HTMLSelectElement).value, reasoningEffort: convModel?.reasoningEffort })"
+              :value="(convModel?.provider ?? 'deepseek-official') + '::' + (convModel?.model ?? '')"
+              @change="onConvModelChange(($event.target as HTMLSelectElement).value)"
             >
-              <option v-for="m in catalog?.models ?? []" :key="m.id" :value="m.id">{{ m.name }}</option>
+              <template v-for="g in modelGroups" :key="g.provider">
+                <optgroup :label="providerLabel(g.provider)">
+                  <option v-for="m in g.models" :key="'c' + g.provider + ':' + m.id" :value="g.provider + '::' + m.id">{{ m.name }}</option>
+                </optgroup>
+              </template>
             </select>
             <button
               class="send-round on"
