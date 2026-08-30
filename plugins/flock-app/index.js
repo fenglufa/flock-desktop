@@ -277,6 +277,64 @@ function listPluginsSettings(ctx) {
   }
 }
 
+/** 列出 Agent 预设 roster：id/name/description/trust(system|user)/broken。 */
+async function listAgentPresetRoster(ctx) {
+  const ap = ctx.get('agentPresets')
+  if (!ap || typeof ap.list !== 'function') {
+    return { available: false, presets: [] }
+  }
+  try {
+    const all = await ap.list()
+    return {
+      available: true,
+      presets: all.map((p) => ({
+        id: p.id,
+        name: p.name ?? p.id,
+        description: p.description ?? '',
+        trust: p.trust ?? 'user',
+        broken: p.broken ?? false,
+      })),
+    }
+  } catch (e) {
+    return { available: false, presets: [], error: String(e) }
+  }
+}
+
+/** 复制一个 preset：copy(from, to, name)。 */
+async function duplicatePreset(ctx, from, to, name) {
+  const ap = ctx.get('agentPresets')
+  if (!ap || typeof ap.copy !== 'function') {
+    return { ok: false, code: 'no-agent-presets' }
+  }
+  try {
+    await ap.copy(from, to, name || undefined)
+    return { ok: true }
+  } catch (e) {
+    const code = String(e?.code ?? ``)
+    if (code.includes('EXISTS') || /exists/i.test(String(e?.message ?? e))) {
+      return { ok: false, code: 'preset-exists', message: String(e?.message ?? e) }
+    }
+    return { ok: false, code: 'preset-copy-failed', message: String(e?.message ?? e) }
+  }
+}
+
+/** 删除一个本地 authored preset（仅 user）；内置/system 预设拒绝。 */
+async function removePreset(ctx, id) {
+  const ap = ctx.get('agentPresets')
+  if (!ap || typeof ap.remove !== 'function') {
+    return { ok: false, code: 'no-agent-presets' }
+  }
+  try {
+    await ap.remove(id)
+    return { ok: true }
+  } catch (e) {
+    const msg = String(e?.message ?? e)
+    // 内置预设删除会被拒绝
+    const forbidden = /ships with the deployment|unknown|not found/i.test(msg)
+    return { ok: false, code: forbidden ? 'preset-not-removable' : 'preset-remove-failed', message: msg }
+  }
+}
+
 /** `/flock/v1/settings*` 分发。 */
 async function handleSettingsV1(ctx, rest, method, req, res) {
   // GET /flock/v1/settings/capabilities —— 各服务可用性
@@ -363,6 +421,37 @@ async function handleSettingsV1(ctx, rest, method, req, res) {
   if (rest.length === 1 && rest[0] === 'plugins') {
     const r = listPluginsSettings(ctx)
     writeJson(res, 200, { ok: true, available: r.available, entries: r.entries })
+    return
+  }
+  // Agent 预设 roster
+  if (rest[0] === 'agent-presets') {
+    // GET /settings/agent-presets —— 列表
+    if (rest.length === 1) {
+      const r = await listAgentPresetRoster(ctx)
+      writeJson(res, 200, { ok: true, available: r.available, presets: r.presets, error: r.error })
+      return
+    }
+    // POST /settings/agent-presets/:id/duplicate —— 复制（仅限 user）
+    if (rest.length === 3 && rest[2] === 'duplicate') {
+      if (method !== 'POST' && method !== 'PUT') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const body = await readJsonBody(req)
+      const to = String(body.to ?? '').trim()
+      if (!to) { writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'to required' } }); return }
+      const origin = String(rest[1])
+      const r = await duplicatePreset(ctx, origin, to, String(body.name ?? '').trim())
+      if (!r.ok) { writeJson(res, r.code === 'preset-exists' ? 409 : 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, id: to })
+      return
+    }
+    // DELETE /settings/agent-presets/:id —— 删除本地 authored 预设
+    if (rest.length === 2) {
+      if (method !== 'DELETE' && method !== 'POST') { writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } }); return }
+      const r = await removePreset(ctx, rest[1])
+      if (!r.ok) { writeJson(res, r.code === 'preset-not-removable' ? 409 : 502, { ok: false, error: { code: r.code, message: r.message } }); return }
+      writeJson(res, 200, { ok: true, id: rest[1] })
+      return
+    }
+    writeJson(res, 404, { ok: false, error: { code: 'not-found' } })
     return
   }
   writeJson(res, 404, { ok: false, error: { code: 'not-found' } })

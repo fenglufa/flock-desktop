@@ -3,6 +3,7 @@ import GeneralSettings from "./GeneralSettings.vue";
 import ModelsSettings from "./ModelsSettings.vue";
 import RuntimeSettings from "./RuntimeSettings.vue";
 import PluginsSettings from "./PluginsSettings.vue";
+import AgentPresetsSettings from "./AgentPresetsSettings.vue";
 
 defineProps<{
   section: string;
@@ -31,10 +32,9 @@ function openDocument(path: string) {
       <GeneralSettings v-if="section === 'general'" @open-document="openDocument" />
       <ModelsSettings v-if="section === 'models'" />
 
-      <!-- 以下 section 为占位 / 后续阶段实现 -->
-      <div v-if="section === 'agentPresets'" class="sv-placeholder">
-        <h3>Agent 预设</h3>
-        <p>预设 roster 管理：复制 / 删除 / 设为默认（S3 阶段实现）。</p>
+      <!-- plugins / runtime 已实现；agentPresets 见下 -->
+      <div v-if="section === 'agentPresets'">
+        <AgentPresetsSettings />
       </div>
       <div v-if="section === 'plugins'">
         <PluginsSettings />

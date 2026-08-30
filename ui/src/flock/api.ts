@@ -458,3 +458,35 @@ export function fetchSettingsPlugins(): Promise<{
   return json("/flock/v1/settings/plugins");
 }
 
+// —— Agent 预设设置（/flock/v1/settings/agent-presets）——
+export interface AgentPresetRosterItem {
+  id: string;
+  name: string;
+  description: string;
+  trust: "system" | "user";
+  broken: boolean;
+}
+export function fetchSettingsAgentPresets(): Promise<{
+  ok: boolean;
+  available: boolean;
+  presets: AgentPresetRosterItem[];
+}> {
+  return json("/flock/v1/settings/agent-presets");
+}
+export function duplicatePreset(
+  from: string,
+  to: string,
+  name?: string,
+): Promise<{ ok: boolean; id: string }> {
+  return json(`/flock/v1/settings/agent-presets/${from}/duplicate`, {
+    method: "POST",
+    body: JSON.stringify({ to, name }),
+  });
+}
+export function deletePreset(id: string): Promise<{ ok: boolean; id: string }> {
+  return json(`/flock/v1/settings/agent-presets/${id}`, {
+    method: "DELETE",
+    body: JSON.stringify({}),
+  });
+}
+
