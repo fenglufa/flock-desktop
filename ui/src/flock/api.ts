@@ -601,3 +601,182 @@ export function deletePreset(id: string): Promise<{ ok: boolean; id: string }> {
   });
 }
 
+// —— 多 Agent 协作平台：Agent 成员（/flock/v1/agents）——
+/** Agent 成员（一级身份）：持久 id/name/模型/提示词，可加入频道、被 @ 定向派发、私信。 */
+export interface AgentInfo {
+  id: string;
+  name: string;
+  description: string;
+  provider: string;
+  model: string;
+  /** 能力/技能标签（数组）。 */
+  abilities: string[];
+  /** 用户自由编辑的提示词（身份说明）。 */
+  prompt: string;
+  avatar: string;
+  systemPrompt: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function fetchAgents(): Promise<{ ok: boolean; agents: AgentInfo[] }> {
+  return json("/flock/v1/agents");
+}
+export function createAgent(body: {
+  name: string;
+  description?: string;
+  provider?: string;
+  model?: string;
+  abilities?: string[];
+  prompt?: string;
+  avatar?: string;
+  systemPrompt?: string;
+}): Promise<{ ok: boolean; agent: AgentInfo }> {
+  return json("/flock/v1/agents", { method: "POST", body: JSON.stringify(body) });
+}
+export function updateAgent(
+  id: string,
+  body: Partial<{
+    name: string;
+    description: string;
+    provider: string;
+    model: string;
+    abilities: string[];
+    prompt: string;
+    avatar: string;
+    systemPrompt: string;
+  }>,
+): Promise<{ ok: boolean; agent: AgentInfo }> {
+  return json(`/flock/v1/agents/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+export function deleteAgent(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/agents/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+
+// —— 多 Agent 协作平台：频道（/flock/v1/channels）——
+export interface ChannelMember {
+  memberType: "user" | "agent";
+  memberId: string;
+  joinedAt: number;
+}
+export interface ChannelInfo {
+  id: string;
+  name: string;
+  description: string;
+  ownerType: string;
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface ChannelMessage {
+  id: string;
+  channelId: string;
+  senderType: string;
+  senderId: string;
+  content: string;
+  threadParentId?: string;
+  createdAt: number;
+}
+export function fetchChannels(): Promise<{ ok: boolean; channels: ChannelInfo[] }> {
+  return json("/flock/v1/channels");
+}
+export function createChannel(body: {
+  name: string;
+  description?: string;
+}): Promise<{ ok: boolean; channel: ChannelInfo }> {
+  return json("/flock/v1/channels", { method: "POST", body: JSON.stringify(body) });
+}
+export function updateChannel(
+  id: string,
+  body: Partial<{ name: string; description: string }>,
+): Promise<{ ok: boolean; channel: ChannelInfo }> {
+  return json(`/flock/v1/channels/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+export function deleteChannel(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/channels/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+export function fetchChannelDetail(id: string): Promise<{
+  ok: boolean;
+  channel: ChannelInfo;
+  members: ChannelMember[];
+}> {
+  return json(`/flock/v1/channels/${id}`);
+}
+export function fetchChannelMessages(id: string): Promise<{
+  ok: boolean;
+  channelId: string;
+  messages: ChannelMessage[];
+}> {
+  return json(`/flock/v1/channels/${id}/messages`);
+}
+export function postChannelMessage(
+  id: string,
+  body: { senderType?: string; senderId?: string; content: string; threadParentId?: string },
+): Promise<{ ok: boolean; message: ChannelMessage }> {
+  return json(`/flock/v1/channels/${id}/messages`, { method: "POST", body: JSON.stringify(body) });
+}
+export function addChannelMember(
+  id: string,
+  body: { memberType: string; memberId: string },
+): Promise<{ ok: boolean; channelId: string }> {
+  return json(`/flock/v1/channels/${id}/members`, { method: "POST", body: JSON.stringify(body) });
+}
+export function removeChannelMember(
+  id: string,
+  body: { memberType: string; memberId: string },
+): Promise<{ ok: boolean; channelId: string }> {
+  return json(`/flock/v1/channels/${id}/members`, { method: "DELETE", body: JSON.stringify(body) });
+}
+
+// —— 多 Agent 协作平台：私信（/flock/v1/dms）——
+export interface DmInfo {
+  id: string;
+  userId: string;
+  agentId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface DmMessage {
+  id: string;
+  dmId: string;
+  senderType: string;
+  senderId: string;
+  content: string;
+  createdAt: number;
+}
+export function fetchDms(): Promise<{ ok: boolean; dms: DmInfo[] }> {
+  return json("/flock/v1/dms");
+}
+export function createDm(body: { agentId: string }): Promise<{ ok: boolean; dm: DmInfo }> {
+  return json("/flock/v1/dms", { method: "POST", body: JSON.stringify(body) });
+}
+export function deleteDm(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/dms/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+export function fetchDmMessages(id: string): Promise<{
+  ok: boolean;
+  dmId: string;
+  messages: DmMessage[];
+}> {
+  return json(`/flock/v1/dms/${id}/messages`);
+}
+export function postDmMessage(
+  id: string,
+  body: { senderType?: string; senderId?: string; content: string },
+): Promise<{ ok: boolean; message: DmMessage }> {
+  return json(`/flock/v1/dms/${id}/messages`, { method: "POST", body: JSON.stringify(body) });
+}
+
+// —— 多 Agent 协作平台：当前用户（/flock/v1/users）——
+export interface UserInfo {
+  id: string;
+  nickname: string;
+  bio: string;
+  avatar: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export function fetchMe(): Promise<{ ok: boolean; user: UserInfo }> {
+  return json("/flock/v1/users/me");
+}
+

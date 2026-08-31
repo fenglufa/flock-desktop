@@ -47,6 +47,14 @@ import {
   type AgentPresetInfo,
   type AgentWorkspaceInfo,
   type FlockCommand,
+  type AgentInfo,
+  fetchAgents,
+  createAgent,
+  updateAgent,
+  deleteAgent,
+  createDm,
+  fetchMe,
+  type UserInfo,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -74,6 +82,162 @@ const sessionTitle = ref("");
 // 真实后端数据（inbox 对话）
 const conversations = ref<Conversation[]>([]);
 const activeConvId = ref<string | null>(null);
+
+// —— 多 Agent 协作平台：Agent 成员（一级身份）——
+const agents = ref<AgentInfo[]>([]);
+const activeAgentId = ref<string | null>(null);
+/** agents 页是否处于“新建/编辑”编辑态（null=详情浏览；''=新建；id=编辑该 Agent）。 */
+const agentEditing = ref<string | null>(null);
+const agentForm = reactive({
+  name: "",
+  description: "",
+  provider: "deepseek-official",
+  model: "deepseek-v4-flash",
+  abilities: "",
+  prompt: "",
+  avatar: "",
+  systemPrompt: "",
+});
+const agentFormError = ref("");
+const agentFormBusy = ref(false);
+const currentUser = ref<UserInfo | null>(null);
+const agentsError = ref("");
+
+async function refreshAgents() {
+  try {
+    const r = await fetchAgents();
+    agents.value = r.ok ? r.agents : [];
+    agentsError.value = "";
+    // 若当前选中的 Agent 已被删除，自动清空选中态。
+    if (activeAgentId.value && !agents.value.some((a) => a.id === activeAgentId.value)) {
+      activeAgentId.value = null;
+    }
+  } catch (e) {
+    agentsError.value = `读取 Agent 列表失败：${String(e)}`;
+  }
+}
+
+const activeAgent = computed<AgentInfo | null>(() => {
+  if (!activeAgentId.value) return null;
+  return agents.value.find((a) => a.id === activeAgentId.value) ?? null;
+});
+
+function startAgentCreate() {
+  agentEditing.value = "";
+  Object.assign(agentForm, {
+    name: "",
+    description: "",
+    provider: "deepseek-official",
+    model: "deepseek-v4-flash",
+    abilities: "",
+    prompt: "",
+    avatar: "",
+    systemPrompt: "",
+  });
+  agentFormError.value = "";
+}
+
+function startAgentEdit() {
+  const a = activeAgent.value;
+  if (!a) return;
+  agentEditing.value = a.id;
+  Object.assign(agentForm, {
+    name: a.name,
+    description: a.description,
+    provider: a.provider,
+    model: a.model,
+    abilities: (a.abilities ?? []).join(", "),
+    prompt: a.prompt,
+    avatar: a.avatar,
+    systemPrompt: a.systemPrompt,
+  });
+  agentFormError.value = "";
+}
+
+function cancelAgentEdit() {
+  agentEditing.value = null;
+  agentFormError.value = "";
+}
+
+/** 能力标签：逗号/顿号分隔 → 数组。 */
+function parseAbilities(v: string): string[] {
+  return v
+    .split(/[,，、]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function saveAgent() {
+  const name = agentForm.name.trim();
+  if (!name) {
+    agentFormError.value = "请填写 Agent 名称";
+    return;
+  }
+  agentFormBusy.value = true;
+  agentFormError.value = "";
+  const body = {
+    name,
+    description: agentForm.description.trim(),
+    provider: agentForm.provider.trim() || "deepseek-official",
+    model: agentForm.model.trim() || "deepseek-v4-flash",
+    abilities: parseAbilities(agentForm.abilities),
+    prompt: agentForm.prompt,
+    avatar: agentForm.avatar.trim(),
+    systemPrompt: agentForm.systemPrompt,
+  };
+  try {
+    if (agentEditing.value === "") {
+      const r = await createAgent(body);
+      if (r.ok) {
+        activeAgentId.value = r.agent.id;
+        agentEditing.value = null;
+        await refreshAgents();
+      }
+    } else if (agentEditing.value) {
+      const r = await updateAgent(agentEditing.value, body);
+      if (r.ok) {
+        activeAgentId.value = r.agent.id;
+        agentEditing.value = null;
+        await refreshAgents();
+      }
+    }
+  } catch (e) {
+    agentFormError.value = `保存失败：${String(e)}`;
+  } finally {
+    agentFormBusy.value = false;
+  }
+}
+
+async function removeActiveAgent() {
+  const a = activeAgent.value;
+  if (!a) return;
+  if (!confirm(`删除 Agent「${a.name}」？该操作不可撤销。`)) return;
+  agentFormBusy.value = true;
+  agentFormError.value = "";
+  try {
+    await deleteAgent(a.id);
+    activeAgentId.value = null;
+    await refreshAgents();
+  } catch (e) {
+    agentFormError.value = `删除失败：${String(e)}`;
+  } finally {
+    agentFormBusy.value = false;
+  }
+}
+
+/** 从 Agent 详情页发起私信（DM）：打开或创建与该 Agent 的私信会话。 */
+async function startDmWith(agent: AgentInfo) {
+  try {
+    const r = await createDm({ agentId: agent.id });
+    if (r.ok) {
+      // 暂切到“消息”视图；DM 会话完整对接在下一步实现。
+      mode.value = "dms";
+    }
+  } catch (e) {
+    console.error("create dm failed:", e);
+  }
+}
+
 /** 离开“对话”页时记住当前打开的会话，切回时恢复上次的会话视图。 */
 const lastInboxConvId = ref<string | null>(null);
 /** 会话列表搜索关键字（搜索框）。 */
@@ -837,6 +1001,17 @@ async function pickProjectDir() {
 
 const current = computed(() => {
   const v = views[mode.value];
+  if (mode.value === "agents") {
+    // agents 列表用后端真实 Agent 成员（覆盖静态 mock）。
+    const list: ListItem[] = agents.value.map((a) => ({
+      kind: "agent",
+      title: a.name,
+      sub: a.description || (a.abilities ?? []).join(" · ") || "Agent 成员",
+      time: a.updatedAt ? new Date(a.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      active: a.id === activeAgentId.value,
+    }));
+    return { ...v, list };
+  }
   if (mode.value !== "inbox") return v;
   // inbox 列表用后端会话（覆盖静态 mock）
   const kw = searchQuery.value.trim().toLowerCase();
@@ -935,7 +1110,13 @@ function switchMode(m: NavMode) {
     lastInboxConvId.value = activeConvId.value;
     sessionTitle.value = "";
     activeConvId.value = null;
-    return;
+  }
+  if (m === "agents") {
+    // 切到 Agents 页：刷新成员列表；有 Agent 时默认选中第一个（无选中态时）。
+    void refreshAgents();
+    if (!activeAgentId.value && agents.value.length) {
+      activeAgentId.value = agents.value[0].id;
+    }
   }
   if (m === "inbox") {
     // 回到“对话”页：恢复上次离开时的会话视图（而不是空的主区域）。
@@ -955,6 +1136,14 @@ function listItemClass(item: ListItem): string {
   if (mode.value === "inbox" && inboxStarted.value && item.active) return "item on";
   if (item.active && mode.value !== "inbox") return "item on";
   return "item";
+}
+
+/** agents 列表点击：按标题找到 Agent 并选中（详情浏览态）。 */
+function selectAgentFromList(item: ListItem) {
+  const a = agents.value.find((x) => x.name === item.title);
+  if (!a) return;
+  activeAgentId.value = a.id;
+  agentEditing.value = null;
 }
 
 // —— 设置页（三栏）——
@@ -1302,6 +1491,9 @@ function newItem() {
     activeConvId.value = null;
     lastInboxConvId.value = null; // 用户点了“新建”，不再恢复上次会话
     homeInput.value = "";
+  } else if (mode.value === "agents") {
+    // “＋ 新建 Agent”：进入新建编辑态。
+    startAgentCreate();
   }
 }
 
@@ -1319,6 +1511,15 @@ onMounted(() => {
   startQuestionPolling();
   onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); });
   void refreshConversations();
+  void refreshAgents();
+  void (async () => {
+    try {
+      const r = await fetchMe();
+      if (r.ok) currentUser.value = r.user;
+    } catch (e) {
+      console.error("load current user failed:", e);
+    }
+  })();
   void (async () => {
     try {
       const c = await fetchConfig();
@@ -1440,7 +1641,7 @@ watch(
           class="item"
           @mouseenter="hoverConvId = item.convId ?? null"
           @mouseleave="hoverConvId = null; menuConvId = null"
-          @click="mode === 'inbox' ? openExistingInbox(item) : switchMode(mode)"
+          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : switchMode(mode)"
         >
           <div class="aw">
             <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
@@ -1627,27 +1828,94 @@ watch(
 
         <!-- Agent 页 -->
         <div v-else-if="current.showAgent" class="agent-page show">
-          <div class="agent-head">
-            <div class="bigav">N<span class="st wait" style="right:2px;bottom:2px;border-color:var(--bg)"></span></div>
-            <div class="ah">
-              <h1>Nova</h1>
-              <div class="role">写作同事 · 结构 / 语气 / 文案</div>
-              <div class="desc">负责把讨论收成可发表的结构与文案。默认不改事实，只改表达。适合频道里的「待审」环节。</div>
-              <div class="meta-row">
-                <span class="pill">模型 · DeepSeek-V4</span>
-                <span class="pill agp">状态 · 等待你确认</span>
-                <span class="pill">Skills · 写作 / 摘要</span>
+          <template v-if="agentEditing !== null">
+            <!-- 新建/编辑 Agent 表单 -->
+            <div class="agent-head">
+              <div class="bigav">{{ agentForm.name ? agentForm.name.slice(0,1).toUpperCase() : '?' }}</div>
+              <div class="ah">
+                <h1>{{ agentEditing === '' ? '新建 Agent' : '编辑 Agent' }}</h1>
               </div>
             </div>
-            <div class="actions">
-              <button class="btn pri" type="button">发起会话</button>
-              <button class="btn" type="button">编辑</button>
-              <button class="btn danger" type="button">删除</button>
+            <div class="agent-form">
+              <div class="af-row">
+                <label>名称</label>
+                <input v-model="agentForm.name" placeholder="Agent 名称" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>描述</label>
+                <input v-model="agentForm.description" placeholder="简短描述该 Agent 的角色" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>Provider</label>
+                <input v-model="agentForm.provider" placeholder="deepseek-official" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>模型</label>
+                <input v-model="agentForm.model" placeholder="deepseek-v4-flash" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>能力</label>
+                <input v-model="agentForm.abilities" placeholder="用逗号分隔，如：写作, 分析, 编程" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>提示词</label>
+                <textarea v-model="agentForm.prompt" placeholder="自由编辑的提示词（身份说明、行为约束）" class="af-textarea" rows="3"></textarea>
+              </div>
+              <div class="af-row">
+                <label>系统提示词</label>
+                <textarea v-model="agentForm.systemPrompt" placeholder="底层的 system_prompt（覆盖 preset）" class="af-textarea" rows="3"></textarea>
+              </div>
+              <div v-if="agentFormError" class="af-error">{{ agentFormError }}</div>
+              <div class="af-actions">
+                <button class="btn pri" type="button" :disabled="agentFormBusy" @click="saveAgent">
+                  {{ agentFormBusy ? '保存中…' : '保存' }}
+                </button>
+                <button class="btn" type="button" @click="cancelAgentEdit">取消</button>
+              </div>
             </div>
-          </div>
-          <div class="sec-title">进行中的任务</div>
-          <div class="task"><div>首屏文案结构 · #官网改版</div><span class="chip wait">等待确认</span></div>
-          <div class="task"><div>定价页对比文案</div><span class="chip run">Running</span></div>
+          </template>
+          <template v-else-if="activeAgent">
+            <!-- Agent 详情浏览 -->
+            <div class="agent-head">
+              <div class="bigav">{{ activeAgent.name.slice(0,1).toUpperCase() }}<span class="st idle" style="right:2px;bottom:2px;border-color:var(--bg)"></span></div>
+              <div class="ah">
+                <h1>{{ activeAgent.name }}</h1>
+                <div v-if="activeAgent.description" class="desc">{{ activeAgent.description }}</div>
+                <div class="meta-row">
+                  <span class="pill">模型 {{ activeAgent.model }}</span>
+                  <span v-if="activeAgent.abilities?.length" class="pill">能力 · {{ activeAgent.abilities.join(' / ') }}</span>
+                  <span v-if="activeAgent.prompt" class="pill">有自定义提示词</span>
+                </div>
+              </div>
+              <div class="actions">
+                <button class="btn pri" type="button" @click="startDmWith(activeAgent)">发起私信</button>
+                <button class="btn" type="button" @click="startAgentEdit">编辑</button>
+                <button class="btn danger" type="button" :disabled="agentFormBusy" @click="removeActiveAgent">删除</button>
+              </div>
+            </div>
+            <div v-if="activeAgent.prompt" class="af-section">
+              <div class="sec-title">提示词</div>
+              <div class="af-prompt-text">{{ activeAgent.prompt }}</div>
+            </div>
+            <div v-if="activeAgent.systemPrompt" class="af-section">
+              <div class="sec-title">系统提示词</div>
+              <div class="af-prompt-text">{{ activeAgent.systemPrompt }}</div>
+            </div>
+            <div class="sec-title">元信息</div>
+            <div class="af-meta">
+              <span>ID: {{ activeAgent.id }}</span>
+              <span>Provider: {{ activeAgent.provider }}</span>
+              <span>Model: {{ activeAgent.model }}</span>
+              <span>创建于 {{ new Date(activeAgent.createdAt).toLocaleString() }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <!-- 未选中 Agent → 提示 -->
+            <div class="agent-empty">
+              <p v-if="agentsError" class="af-error">{{ agentsError }}</p>
+              <p v-else>请从左侧列表选择一个 Agent 查看详情，或点击「＋ 新建 Agent」创建。</p>
+            </div>
+          </template>
         </div>
 
         <!-- 知识库视图 -->
@@ -2154,6 +2422,24 @@ watch(
 .btn.danger { color: var(--rose); }
 .sec-title { font-size: 13px; color: var(--muted); margin: 8px 0 10px; font-weight: 600; }
 .task { display: flex; justify-content: space-between; align-items: center; padding: 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--bg-elev); }
+
+/* —— Agent 管理页：新建/编辑表单 + 详情扩展 —— */
+.agent-form { display: flex; flex-direction: column; gap: 12px; max-width: 560px; }
+.af-row { display: flex; flex-direction: column; gap: 6px; }
+.af-row label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.af-input, .af-textarea {
+  background: var(--field-bg); border: 1px solid var(--ctrl-border); border-radius: 8px;
+  color: var(--text); font: inherit; font-size: 13px; padding: 8px 10px; outline: 0;
+}
+.af-input:focus, .af-textarea:focus { border-color: var(--accent); }
+.af-textarea { resize: vertical; line-height: 1.5; }
+.af-error { color: var(--rose); font-size: 13px; }
+.af-actions { display: flex; gap: 8px; margin-top: 4px; }
+.af-section { margin-bottom: 16px; }
+.af-prompt-text { white-space: pre-wrap; color: var(--text); font-size: 13px; line-height: 1.6; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.af-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+.agent-empty { color: var(--muted); font-size: 14px; padding: 24px 0; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
 
 .knowledge { color: var(--muted); font-size: 14px; line-height: 1.6; }
 .knowledge .k-title { color: var(--text); margin-bottom: 10px; }
