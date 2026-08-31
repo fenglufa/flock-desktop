@@ -329,14 +329,13 @@ export function apply(ctx) {
   ctx.on('session/event', handleSessionEvent)
 
   // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝”。
-  //    对齐之前 B2 正常且 0.1.1 可用的原始实现：在【宿主 ctx】用 ctx.on('approval/request') 注册。
-  //    scopeTarget 机制里 unscoped（无 tag）的宿主监听器全局接收 agent-scoped 瀑布，因此宿主 ctx 能收到。
+  //    approval/request 是 agent-scoped waterfall（scopeTarget(req.agent, req.agent)），其 scope 是请求里的
+  //    req.agent（非 create 时的 agent.ctx），因此用 ctx.inject(['approval']) 把 answerer 挂到 ApprovalService
+  //    作用域（官方 ApprovalService 自己就用 ctx.inject 挂 scope），使瀑布能收集。保留 agent.ctx 兜底。
   const pendingApprovals = new Map()
-  function installApprovalAnswerer() {
-    if (pendingApprovals._installed) return
-    pendingApprovals._installed = true
-    ctx.on('approval/request', async (req, next) => {
-      ctx.logger?.warn?.(`[flock-runtime][diag] approval/request received tool=${req?.toolName} agent=${req?.agent?.id}`)
+
+  function installApprovalAnswerer(agent) {
+    const mkHandler = () => async (req, next) => {
       const id = randomUUID()
       const outcome = await new Promise((resolve) => {
         const finish = (o) => { pendingApprovals.delete(id); resolve(o) }
@@ -353,9 +352,24 @@ export function apply(ctx) {
         req.signal?.addEventListener('abort', () => { clearTimeout(timer); finish('cancelled') })
       })
       return outcome
-    })
+    }
+    // 主：ctx.inject 挂到 ApprovalService 作用域（scope），瀑布可收集
+    try {
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['approval'], (scope) => {
+          if (scope && typeof scope.on === 'function' && !scope._flockApprovalInjected) {
+            scope._flockApprovalInjected = true
+            scope.on('approval/request', mkHandler(), { prepend: true })
+          }
+        })
+      }
+    } catch (_) {}
+    // 兜底：agent.ctx（若 ApprovalService scope 不可用）
+    try {
+      const ac = agent && agent.ctx
+      if (ac && !ac._flockApprovalInstalled) { ac._flockApprovalInstalled = true; ac.on('approval/request', mkHandler(), { prepend: true }) }
+    } catch (_) {}
   }
-  installApprovalAnswerer()
 
   /** 未决审批列表（供前端轮询弹审批卡）。 */
   function listPendingApprovals() {
@@ -377,14 +391,13 @@ export function apply(ctx) {
     return { ok: true }
   }
 
-  // —— 用户决策（ask_user_question）：与审批一致，在【宿主 ctx】用 ctx.on('user-questions/request') 注册。
-  //    旧版（registerProvider）在新版被改为 agent-scoped waterfall，但宿主 ctx（unscoped）能全局接收。
+  // —— 用户决策（ask_user_question）：与审批一致，0.1.2 的 user-questions/request 也是 agent-scoped
+  //    waterfall（scopeTarget(request.agent, request.agent)），其 scope 是请求里的 request.agent。用
+  //    ctx.inject(['userQuestions'])（服务名 = userQuestions，UserQuestionsService 的 provide）把 answerer
+  //    挂到 UserQuestions 作用域使瀑布能收集。保留 agent.ctx 兜底。
   const pendingQuestions = new Map() // id → { finish, reject, conversationId, questions }
-  function installQuestionAnswerer() {
-    if (pendingQuestions._installed) return
-    pendingQuestions._installed = true
-    ctx.on('user-questions/request', async (request, next) => {
-      ctx.logger?.warn?.(`[flock-runtime][diag] user-questions/request received agent=${request?.agent?.id} q=${request?.questions?.length}`)
+  function installQuestionAnswerer(agent) {
+    const mkHandler = () => async (request, next) => {
       if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
         return Promise.reject(new Error('ask requires at least one question'))
       }
@@ -397,9 +410,24 @@ export function apply(ctx) {
         if (request.signal?.aborted) { onAbort(); return }
         request.signal?.addEventListener('abort', onAbort, { once: true })
       })
-    })
+    }
+    // 主：ctx.inject 挂到 UserQuestions 作用域（scope），瀑布可收集
+    try {
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['userQuestions'], (scope) => {
+          if (scope && typeof scope.on === 'function' && !scope._flockQuestionInjected) {
+            scope._flockQuestionInjected = true
+            scope.on('user-questions/request', mkHandler(), { prepend: true })
+          }
+        })
+      }
+    } catch (_) {}
+    // 兜底：agent.ctx
+    try {
+      const ac = agent && agent.ctx
+      if (ac && !ac._flockQuestionInstalled) { ac._flockQuestionInstalled = true; ac.on('user-questions/request', mkHandler(), { prepend: true }) }
+    } catch (_) {}
   }
-  installQuestionAnswerer()
 
   /** 未决用户决策（供前端轮询弹决策窗口）。 */
   function listPendingQuestions() {
@@ -426,6 +454,8 @@ export function apply(ctx) {
     const selection = { current: undefined, assembled: undefined }
     installSelection(agent, selection)
     installFlockIdentity(agent)
+    installApprovalAnswerer(agent)
+    installQuestionAnswerer(agent)
     const sel = { agent, selection }
     selectionByConv.set(conversationId, sel)
     return sel
