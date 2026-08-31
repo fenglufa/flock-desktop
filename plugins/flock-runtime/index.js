@@ -179,6 +179,31 @@ export function apply(ctx) {
     }
   }
 
+  /** 该会话是否还有 running 的子 Agent（后台任务未收尾）。 */
+  async function hasRunningSubagents(sessionId) {
+    const subagents = ctx.get('subagents')
+    if (!subagents || typeof subagents.listChildren !== 'function') return false
+    try {
+      const list = await subagents.listChildren(sessionId)
+      return (Array.isArray(list) ? list : []).some((s) => s && s.kind === 'child' && s.activity === 'running')
+    } catch {
+      return false
+    }
+  }
+
+  // turn/end 处理：若该会话仍有 running 子 Agent，说明后续还会有父 Agent 的 turn
+  // （子 Agent 完成通知触发），保持 SSE 打开、不结束 run，等下一个 turn 继续推流；
+  // 否则才真正结束 run 并关闭 SSE。参考官方 trajectory 以连续 turn 累积同一会话输出。
+  async function maybeEndOk(conversationId, sessionId) {
+    const run = activeRun.get(conversationId)
+    if (!run) return
+    if (await hasRunningSubagents(sessionId)) {
+      // 子 Agent 仍在后台运行：不删 activeRun、不调 run.end()，SSE 保持打开。
+      return
+    }
+    endOk(conversationId)
+  }
+
   // 结束当前 run 并让其进入错误态。
   function endError(conversationId, err) {
     ctx.flockStore.setConversationStatus(conversationId, 'error')
@@ -293,7 +318,8 @@ export function apply(ctx) {
         if (reason && reason.kind === 'error') {
           endError(conversationId, reason.error ?? new Error('turn failed'))
         } else {
-          endOk(conversationId)
+          // 若该会话仍有 running 子 Agent，保持 SSE 打开并等下一个 turn（见 maybeEndOk）。
+          void maybeEndOk(conversationId, session.id)
         }
       }
     } catch (err) {
