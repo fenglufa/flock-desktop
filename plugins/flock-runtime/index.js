@@ -329,14 +329,14 @@ export function apply(ctx) {
   ctx.on('session/event', handleSessionEvent)
 
   // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝”。
-  //    对齐官方 acp：answerer 在【宿主 ctx】用 ctx.on('approval/request') 注册。DSH 的 scope 机制
-  //    让宿主（祖先）ctx 的监听器能收到派发给 agent scope 的事件（event admission 向上拓展）。
-  //    返回 outcome 即作答；不调 next() 代表该监听器即为终端 answerer。
+  //    approval/request 是 **agent-scoped waterfall**（README 明确：Agent-scoped listeners receive
+  //    only that agent's requests），因此 answerer 必须挂在 agent.ctx 上 —— 宿主 ctx 实测收不到。
   const pendingApprovals = new Map()
-  function installApprovalAnswerer() {
-    if (pendingApprovals._installed) return
-    pendingApprovals._installed = true
-    ctx.on('approval/request', async (req, next) => {
+  function installAgentApproval(agent) {
+    const agentCtx = agent.ctx
+    if (agentCtx._flockApprovalInstalled) return
+    agentCtx._flockApprovalInstalled = true
+    agentCtx.on('approval/request', async (req, next) => {
       ctx.logger?.warn?.(`[flock-runtime][diag] approval/request received tool=${req?.toolName} agent=${req?.agent?.id}`)
       const id = randomUUID()
       const outcome = await new Promise((resolve) => {
@@ -356,7 +356,6 @@ export function apply(ctx) {
       return outcome
     })
   }
-  installApprovalAnswerer()
 
   /** 未决审批列表（供前端轮询弹审批卡）。 */
   function listPendingApprovals() {
@@ -378,14 +377,14 @@ export function apply(ctx) {
     return { ok: true }
   }
 
-  // —— 用户决策（ask_user_question）：在【宿主 ctx】用 ctx.on('user-questions/request') 注册 waterfall
-  //    answerer（对齐官方：ctx.userQuestions.ask() 走 agent-scoped waterfall，宿主/祖先 ctx 监听器
-  //    能收到 agent scope 派发的事件）。把 Agent 的问题/方案抛给前端弹决策窗口，等用户选择/回答后回传。
+  // —— 用户决策（ask_user_question）：answerer 是 agent-scoped waterfall（同 approval/request），
+  //    必须挂在 agent.ctx 上，宿主 ctx 收不到。把 Agent 的问题/方案抛给前端弹决策窗口。
   const pendingQuestions = new Map() // id → { finish, reject, conversationId, questions }
-  function installQuestionAnswerer() {
-    if (pendingQuestions._installed) return
-    pendingQuestions._installed = true
-    ctx.on('user-questions/request', async (request, next) => {
+  function installAgentQuestions(agent) {
+    const agentCtx = agent.ctx
+    if (agentCtx._flockQuestionsInstalled) return
+    agentCtx._flockQuestionsInstalled = true
+    agentCtx.on('user-questions/request', async (request, next) => {
       ctx.logger?.warn?.(`[flock-runtime][diag] user-questions/request received agent=${request?.agent?.id} q=${request?.questions?.length}`)
       if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
         return Promise.reject(new Error('ask requires at least one question'))
@@ -401,7 +400,6 @@ export function apply(ctx) {
       })
     })
   }
-  installQuestionAnswerer()
 
   /** 未决用户决策（供前端轮询弹决策窗口）。 */
   function listPendingQuestions() {
@@ -428,6 +426,9 @@ export function apply(ctx) {
     const selection = { current: undefined, assembled: undefined }
     installSelection(agent, selection)
     installFlockIdentity(agent)
+    // 审批/决策 answerer 是 agent-scoped waterfall，必须随每个 agent 建立时在 agent.ctx 上注册。
+    installAgentApproval(agent)
+    installAgentQuestions(agent)
     const sel = { agent, selection }
     selectionByConv.set(conversationId, sel)
     return sel
