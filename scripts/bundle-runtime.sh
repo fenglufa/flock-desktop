@@ -29,7 +29,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAGE="$ROOT/resources/runtime"
 PIN_FILE="$ROOT/scripts/pin-dsh-version.txt"
-DSH_VERSION="${DSH_VERSION:-$(cat "$PIN_FILE" 2>/dev/null || echo 0.1.1-rc.2)}"
+DSH_VERSION="${DSH_VERSION:-$(cat "$PIN_FILE" 2>/dev/null || echo 0.1.2-alpha.2)}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 
 if ! command -v node >/dev/null 2>&1; then

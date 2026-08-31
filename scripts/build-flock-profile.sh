@@ -15,7 +15,7 @@
 # network at runtime.
 #
 # Usage:
-#   DSH_VERSION=0.1.1-rc.2 \
+#   DSH_VERSION=0.1.2-alpha.2 \
 #   NPM_REGISTRY=https://registry.npmmirror.com \
 #   sh scripts/build-flock-profile.sh <runtime_dir> <out_dir>
 #     runtime_dir  : resources/runtime (must contain node + dsh)
@@ -25,7 +25,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME_DIR="${1:?usage: build-flock-profile.sh <runtime_dir> [out_dir]}"
 OUT_DIR="${2:-$RUNTIME_DIR}"
-DSH_VERSION="${DSH_VERSION:-0.1.1-rc.2}"
+DSH_VERSION="${DSH_VERSION:-0.1.2-alpha.2}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 
 NODE_BIN="$RUNTIME_DIR/node"
