@@ -132,16 +132,17 @@ async function refreshSubagents() {
     /* 拉取子任务失败不影响主流程，保持现状 */
   }
 }
-// 子任务内联：某条 assistant 消息（turn）派生的子任务。turn 可能是 undefined（历史旧数据/未关联），
-// 此时按“最接近的 assistant 消息”兜底：优先匹配 turn 存在且 (turn-1) 定位，否则归末尾。
-function subagentsForTurn(turn?: number): SubagentInfo[] {
-  if (turn === undefined || turn === null) return []
-  return subagents.value.filter((s) => s.turn === turn)
+// 某条 assistant 消息应内联显示的子任务：来自去重后的 inlineSubagentsByMsgId。
+// 一个 turn 只在第一条 assistant 消息处显示一次子任务，避免在后续同 turn 消息旁重复。
+function msgInlineSubagents(m: FlockMessage): SubagentInfo[] {
+  return inlineSubagentsByMsgId.value.get(m.id) ?? []
 }
-// 无可靠归属的子任务：无 turn，或其 turn 在当前消息流里找不到 assistant 消息。这些仍放末尾聚合，避免丢失。
+// 无可靠归属的子任务：无 turn，或其 turn 未在当前消息流里出现为内联（应显示在末尾聚合）。
+// 排除已内联到某条消息的，避免与内联重复。
 function orphanSubagents(): SubagentInfo[] {
-  const knownMsgTurns = new Set(currentMsgs.value.filter((m) => m.role === 'assistant' && m.turn !== undefined).map((m) => m.turn))
-  return subagents.value.filter((s) => s.turn === undefined || !knownMsgTurns.has(s.turn))
+  const inlinedIds = new Set<string>()
+  for (const arr of inlineSubagentsByMsgId.value.values()) for (const s of arr) inlinedIds.add(s.id)
+  return subagents.value.filter((s) => !inlinedIds.has(s.id))
 }
 // 展开的子任务轨迹：expandedSubagentId → 该子任务的轨迹块（null = 未展开/加载中）。
 const expandedSubagentId = ref<string | null>(null);
@@ -908,6 +909,23 @@ const currentMsgs = computed(() => {
   ];
 });
 
+// 子任务内联去重：一个 turn 里可能有多个 assistant/message（DSH 一次用户提问可多次输出），
+// 同一批子任务只在【该 turn 的第一条 assistant 消息】下方显示一次，避免在后续同 turn 消息旁重复。
+const inlineSubagentsByMsgId = computed(() => {
+  const byMsg = new Map<string, SubagentInfo[]>();
+  const seenTurns = new Set<number>();
+  for (const m of currentMsgs.value) {
+    if (m.role !== 'assistant' || m.turn === undefined || m.turn === null) continue
+    if (seenTurns.has(m.turn)) continue // 该 turn 已渲染过子任务
+    const matched = subagents.value.filter((s) => s.turn === m.turn)
+    if (matched.length) {
+      seenTurns.add(m.turn)
+      byMsg.set(m.id, matched)
+    }
+  }
+  return byMsg
+})
+
 function switchMode(m: NavMode) {
   if (settingsOpen.value) settingsOpen.value = false;
   const prev = mode.value;
@@ -1659,13 +1677,13 @@ watch(
                 </div>
                 <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
               </div>
-              <!-- 内联子任务：该条 assistant 消息（turn）派生的子 Agent，显示在对应那一次对话旁 -->
-              <div v-if="m.role === 'assistant' && subagentsForTurn(m.turn).length" class="subagent-card">
+              <!-- 内联子任务：该条 assistant 消息（turn）派生的子 Agent，只在该 turn 的第一条消息旁显示一次 -->
+              <div v-if="m.role === 'assistant' && msgInlineSubagents(m).length" class="subagent-card">
                 <div class="subagent-head">
                   <span class="subagent-title">子任务</span>
-                  <span class="subagent-count">{{ subagentsForTurn(m.turn).length }}</span>
+                  <span class="subagent-count">{{ msgInlineSubagents(m).length }}</span>
                 </div>
-                <template v-for="s in subagentsForTurn(m.turn)" :key="s.id">
+                <template v-for="s in msgInlineSubagents(m)" :key="s.id">
                   <div
                     class="subagent-row"
                     :class="{ active: expandedSubagentId === s.id }"
@@ -1704,6 +1722,17 @@ watch(
               </div>
             </div>
           </template>
+          <!-- Agent 过程步骤条：工具/命令/压缩/重试等“干活”小结，等待期也能看到进展 -->
+          <div v-if="procSteps.length" class="proc-steps">
+            <div v-for="p in procSteps" :key="p.id" class="proc-chip" :class="p.status">
+              <span class="pc-ic">{{ p.icon }}</span>
+              <span class="pc-label">{{ p.label }}</span>
+              <span v-if="p.status === 'running'" class="pc-spin"></span>
+              <span v-else-if="p.status === 'done'" class="pc-ok">✓</span>
+              <span v-else-if="p.status === 'fail'" class="pc-err">✕</span>
+              <span v-if="p.note" class="pc-note">{{ p.note }}</span>
+            </div>
+          </div>
           <!-- 无归属子任务（旧数据/未关联 turn）：仍以聚合块显示在末尾，避免丢失 -->
           <div v-if="orphanSubagents().length" class="subagent-card">
             <div class="subagent-head">
