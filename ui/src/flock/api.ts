@@ -45,6 +45,7 @@ export type StreamEvent =
   | { type: "message_start"; conversationId: string; userMessageId: string }
   | { type: "delta"; conversationId: string; text: string }
   | { type: "proc"; conversationId: string; proc: ProcEvent }
+  | { type: "assistant_message"; conversationId: string; text: string }
   | { type: "message_end"; conversationId: string }
   | { type: "run_status"; conversationId: string; status: "idle" | "running" | "error" }
   | { type: "error"; message: string; conversationId?: string };

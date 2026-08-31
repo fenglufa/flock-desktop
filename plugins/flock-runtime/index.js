@@ -223,6 +223,10 @@ export function apply(ctx) {
         const content = am ? textOf(am.content) : ''
         if (content) {
           ctx.flockStore.addMessage(conversationId, { role: 'assistant', content })
+          // 把【完整消息】推给前端（对齐官方 trajectory：每条 assistant 消息以
+          // assistant/message 的完整块为权威）。这样同一 turn 内子 Agent 派发后的多段
+          // assistant 输出能逐条显示，而不是只依赖 text-delta 累积/丢失。
+          run?.message?.(content)
           if (run) {
             run.buf = '' // 以完整消息为准
             run.committed = true // 标记已落库，turn/end 不再兜底补落

@@ -1101,6 +1101,18 @@ async function sendInboxText(content: string, displayContent?: string) {
       if (ev.type === "delta") {
         // 累积到“发起本次发送的会话”（而非全局），避免切到其它会话时串扰。
         streamTextByConv[lastConv.id] = (streamTextByConv[lastConv.id] ?? "") + ev.text;
+      } else if (ev.type === "assistant_message") {
+        // 完整 assistant 消息（对齐官方 trajectory：以 assistant/message 为权威）。
+        // 同一 turn 内子 Agent 派发后的多段输出会逐条到达，每条输出是独立一条消息。
+        // 流式占位（delta 累积）只是预览，最终以完整消息为准，故删除占位、只 commit 这一条。
+        delete streamTextByConv[lastConv.id];
+        (msgsByConv[lastConv.id] ??= []).push({
+          id: `assist-${Date.now()}`,
+          conversationId: lastConv.id,
+          role: "assistant",
+          content: ev.text,
+          createdAt: Date.now(),
+        });
       } else if (ev.type === "message_end") {
         const text = streamTextByConv[lastConv.id] ?? "";
         if (text) {

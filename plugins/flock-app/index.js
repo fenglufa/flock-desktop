@@ -1164,6 +1164,9 @@ async function handleV1(ctx, store, req, res) {
           await rt.stream(id, content, {
             delta: (text) => sse({ type: 'delta', conversationId: id, text }),
             meta: (proc) => sse({ type: 'proc', conversationId: id, proc }),
+            // 完整 assistant 消息（对齐官方 trajectory 以 assistant/message 为权威），
+            // 让同一 turn 内子 Agent 派发后的多段输出能逐条显示。
+            message: (text) => sse({ type: 'assistant_message', conversationId: id, text }),
             end: () => done(),
             error: (e) => done(e),
           })
