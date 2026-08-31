@@ -47,6 +47,69 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       created_at      INTEGER NOT NULL,
       turn            INTEGER                        -- 该消息所属 DSH turn（供前端把子任务内联到对应那一次对话）
     );
+
+    -- 多 Agent 协作平台：成员身份 + 频道 + 私信（member_type = user|agent，为云端多用户铺路）
+    CREATE TABLE IF NOT EXISTS users (
+      id         TEXT PRIMARY KEY,
+      nickname   TEXT NOT NULL,
+      bio        TEXT DEFAULT '',
+      avatar     TEXT DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agents (
+      id            TEXT PRIMARY KEY,
+      name          TEXT NOT NULL,
+      description   TEXT DEFAULT '',
+      provider      TEXT NOT NULL,
+      model         TEXT NOT NULL,
+      abilities     TEXT DEFAULT '[]',
+      prompt        TEXT DEFAULT '',
+      avatar        TEXT DEFAULT '',
+      system_prompt TEXT DEFAULT '',
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS dms (
+      id         TEXT PRIMARY KEY,
+      user_id    TEXT NOT NULL,
+      agent_id   TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS dm_messages (
+      id          TEXT PRIMARY KEY,
+      dm_id       TEXT NOT NULL REFERENCES dms(id),
+      sender_type TEXT NOT NULL,
+      sender_id   TEXT NOT NULL,
+      content     TEXT NOT NULL DEFAULT '',
+      created_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS channels (
+      id          TEXT PRIMARY KEY,
+      name        TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      owner_type  TEXT NOT NULL,
+      owner_id    TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS channel_members (
+      channel_id  TEXT NOT NULL REFERENCES channels(id),
+      member_type TEXT NOT NULL,
+      member_id   TEXT NOT NULL,
+      joined_at   INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, member_type, member_id)
+    );
+    CREATE TABLE IF NOT EXISTS channel_messages (
+      id               TEXT PRIMARY KEY,
+      channel_id       TEXT NOT NULL REFERENCES channels(id),
+      sender_type      TEXT NOT NULL,
+      sender_id        TEXT NOT NULL,
+      content          TEXT NOT NULL DEFAULT '',
+      thread_parent_id TEXT,
+      created_at       INTEGER NOT NULL
+    );
   `)
   // 幂等迁移：老库补 preset_id / workspace / turn 列（已存在则忽略）。
   try {
@@ -155,6 +218,137 @@ export function openFlockDb(dbPath = defaultDbPath()) {
         .run(pinned ? 1 : 0, now(), id)
     },
 
+    // ===== 多 Agent 协作平台：用户 =====
+    getMe() {
+      const row = db.prepare('SELECT * FROM users ORDER BY created_at LIMIT 1').get()
+      return row ? normalizeUser(row) : undefined
+    },
+    createUser({ nickname, bio, avatar }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO users (id, nickname, bio, avatar, created_at, updated_at) VALUES (?,?,?,?,?,?)')
+        .run(id, nickname, bio ?? '', avatar ?? '', t, t)
+      return this.getUser(id)
+    },
+    getUser(id) {
+      const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id)
+      return row ? normalizeUser(row) : undefined
+    },
+    updateUser(id, { nickname, bio, avatar }) {
+      db.prepare('UPDATE users SET nickname = ?, bio = ?, avatar = ?, updated_at = ? WHERE id = ?')
+        .run(nickname ?? null, bio ?? null, avatar ?? null, now(), id)
+      return this.getUser(id)
+    },
+
+    // ===== Agent 成员 =====
+    listAgents() {
+      return db.prepare('SELECT * FROM agents ORDER BY created_at ASC').all().map(normalizeAgent)
+    },
+    getAgent(id) {
+      const row = db.prepare('SELECT * FROM agents WHERE id = ?').get(id)
+      return row ? normalizeAgent(row) : undefined
+    },
+    createAgent({ name, description, provider, model, abilities, prompt, avatar, system_prompt }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO agents (id, name, description, provider, model, abilities, prompt, avatar, system_prompt, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, name, description ?? '', provider ?? 'deepseek-official', model ?? 'deepseek-v4-flash', jsonAbilities(abilities), prompt ?? '', avatar ?? '', system_prompt ?? '', t, t)
+      return this.getAgent(id)
+    },
+    updateAgent(id, { name, description, provider, model, abilities, prompt, avatar, system_prompt }) {
+      db.prepare('UPDATE agents SET name = ?, description = ?, provider = ?, model = ?, abilities = ?, prompt = ?, avatar = ?, system_prompt = ?, updated_at = ? WHERE id = ?')
+        .run(name ?? null, description ?? null, provider ?? null, model ?? null, jsonAbilities(abilities), prompt ?? null, avatar ?? null, system_prompt ?? null, now(), id)
+      return this.getAgent(id)
+    },
+    deleteAgent(id) {
+      db.prepare('DELETE FROM agents WHERE id = ?').run(id)
+      return true
+    },
+
+    // ===== 私信（DM）=====
+    listDms() {
+      return db.prepare('SELECT * FROM dms ORDER BY updated_at DESC').all().map(normalizeDm)
+    },
+    getDm(id) {
+      const row = db.prepare('SELECT * FROM dms WHERE id = ?').get(id)
+      return row ? normalizeDm(row) : undefined
+    },
+    getOrCreateDm(userId, agentId) {
+      const row = db.prepare('SELECT * FROM dms WHERE user_id = ? AND agent_id = ?').get(userId, agentId)
+      if (row) return normalizeDm(row)
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO dms (id, user_id, agent_id, created_at, updated_at) VALUES (?,?,?,?,?)')
+        .run(id, userId, agentId, t, t)
+      return this.getDm(id)
+    },
+    deleteDm(id) {
+      db.prepare('DELETE FROM dms WHERE id = ?').run(id)
+      db.prepare('DELETE FROM dm_messages WHERE dm_id = ?').run(id)
+      return true
+    },
+    listDmMessages(dmId) {
+      return db.prepare('SELECT * FROM dm_messages WHERE dm_id = ? ORDER BY created_at ASC').all(dmId).map(normalizeDmMessage)
+    },
+    addDmMessage(dmId, { senderType, senderId, content }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO dm_messages (id, dm_id, sender_type, sender_id, content, created_at) VALUES (?,?,?,?,?,?)')
+        .run(id, dmId, senderType, senderId, content ?? '', t)
+      db.prepare('UPDATE dms SET updated_at = ? WHERE id = ?').run(t, dmId)
+      return normalizeDmMessage(db.prepare('SELECT * FROM dm_messages WHERE id = ?').get(id))
+    },
+
+    // ===== 频道 =====
+    listChannels() {
+      return db.prepare('SELECT * FROM channels ORDER BY created_at ASC').all().map(normalizeChannel)
+    },
+    getChannel(id) {
+      const row = db.prepare('SELECT * FROM channels WHERE id = ?').get(id)
+      return row ? normalizeChannel(row) : undefined
+    },
+    createChannel({ name, description, ownerType, ownerId }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO channels (id, name, description, owner_type, owner_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
+        .run(id, name, description ?? '', ownerType, ownerId, t, t)
+      return this.getChannel(id)
+    },
+    updateChannel(id, { name, description }) {
+      db.prepare('UPDATE channels SET name = ?, description = ?, updated_at = ? WHERE id = ?')
+        .run(name ?? null, description ?? null, now(), id)
+      return this.getChannel(id)
+    },
+    deleteChannel(id) {
+      db.prepare('DELETE FROM channels WHERE id = ?').run(id)
+      db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(id)
+      db.prepare('DELETE FROM channel_messages WHERE channel_id = ?').run(id)
+      return true
+    },
+    listChannelMembers(channelId) {
+      return db.prepare('SELECT * FROM channel_members WHERE channel_id = ? ORDER BY joined_at ASC').all(channelId).map(normalizeChannelMember)
+    },
+    addChannelMember(channelId, { memberType, memberId }) {
+      db.prepare('INSERT OR REPLACE INTO channel_members (channel_id, member_type, member_id, joined_at) VALUES (?,?,?,?)')
+        .run(channelId, memberType, memberId, now())
+      return true
+    },
+    removeChannelMember(channelId, memberType, memberId) {
+      db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND member_type = ? AND member_id = ?').run(channelId, memberType, memberId)
+      return true
+    },
+    listChannelMessages(channelId) {
+      return db.prepare('SELECT * FROM channel_messages WHERE channel_id = ? ORDER BY created_at ASC').all(channelId).map(normalizeChannelMessage)
+    },
+    addChannelMessage(channelId, { senderType, senderId, content, threadParentId }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO channel_messages (id, channel_id, sender_type, sender_id, content, thread_parent_id, created_at) VALUES (?,?,?,?,?,?,?)')
+        .run(id, channelId, senderType, senderId, content ?? '', threadParentId ?? null, t)
+      db.prepare('UPDATE channels SET updated_at = ? WHERE id = ?').run(t, channelId)
+      return normalizeChannelMessage(db.prepare('SELECT * FROM channel_messages WHERE id = ?').get(id))
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
@@ -190,4 +384,102 @@ function normalizeMessage(row) {
     createdAt: row.created_at,
     turn: row.turn ?? undefined,
   }
+}
+
+function normalizeUser(row) {
+  return {
+    id: row.id,
+    nickname: row.nickname ?? '',
+    bio: row.bio ?? '',
+    avatar: row.avatar ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeAgent(row) {
+  return {
+    id: row.id,
+    name: row.name ?? '',
+    description: row.description ?? '',
+    provider: row.provider ?? '',
+    model: row.model ?? '',
+    abilities: safeJsonArray(row.abilities),
+    prompt: row.prompt ?? '',
+    avatar: row.avatar ?? '',
+    systemPrompt: row.system_prompt ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeDm(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    agentId: row.agent_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeDmMessage(row) {
+  return {
+    id: row.id,
+    dmId: row.dm_id,
+    senderType: row.sender_type,
+    senderId: row.sender_id,
+    content: row.content ?? '',
+    createdAt: row.created_at,
+  }
+}
+
+function normalizeChannel(row) {
+  return {
+    id: row.id,
+    name: row.name ?? '',
+    description: row.description ?? '',
+    ownerType: row.owner_type,
+    ownerId: row.owner_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeChannelMember(row) {
+  return {
+    channelId: row.channel_id,
+    memberType: row.member_type,
+    memberId: row.member_id,
+    joinedAt: row.joined_at,
+  }
+}
+
+function normalizeChannelMessage(row) {
+  return {
+    id: row.id,
+    channelId: row.channel_id,
+    senderType: row.sender_type,
+    senderId: row.sender_id,
+    content: row.content ?? '',
+    threadParentId: row.thread_parent_id ?? undefined,
+    createdAt: row.created_at,
+  }
+}
+
+function safeJsonArray(raw) {
+  if (typeof raw !== 'string' || !raw) return []
+  try {
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
+
+/** abilities 序列化为 SQLite 参数：数组 → JSON 字符串；null/undefined → '[]'；已是字符串则原样。 */
+function jsonAbilities(abilities) {
+  if (abilities === undefined || abilities === null) return '[]'
+  if (typeof abilities === 'string') return abilities || '[]'
+  try { return JSON.stringify(abilities) } catch { return '[]' }
 }

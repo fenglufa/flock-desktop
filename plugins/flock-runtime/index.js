@@ -73,6 +73,11 @@ export function apply(ctx) {
   const subagentTurnByConv = new Map()
   // 尚未关联 childId 的 subagent 委派（tool/call(subagent) 时入队，subagent/start 时按序消费）。
   const pendingSubagentSpawns = []
+  // sceneKey（channelId#agentId 或 dmId#agentId）→ { sceneId, sceneKind, agent, agentId, conversationId }
+  // 多 Agent 协作平台：一个 Agent 成员在某频道/私信里的独立执行单元（DSH session），绑定该 Agent 固定 model。
+  const sceneAgents = new Map()
+  // sessionId → sceneKey（供 session/event 反查该事件属于哪个 scene agent）。
+  const sceneAgentBySession = new Map()
 
   // subagent/start 携带子会话 id（info.id == listChildren 的 child.id），把它绑定到最近一次 subagent 委派的 turn。
   ctx.on('subagent/start', (info) => {
@@ -263,12 +268,20 @@ export function apply(ctx) {
         const am = event.data?.message
         const content = am ? textOf(am.content) : ''
         const turn = event.data?.turn
+        // 多 Agent 平台：若该 session 属于某频道/私信的 Agent 执行单元，回复落库到对应场景表，
+        // 并随 SSE 带上 scene 上下文；否则走原有 inbox 落库。
+        const sceneKey = sceneAgentBySession.get(session.id)
+        const sceneRec = sceneKey ? sceneAgents.get(sceneKey) : undefined
         if (content) {
-          ctx.flockStore.addMessage(conversationId, { role: 'assistant', content, turn })
+          if (sceneRec) {
+            if (sceneRec.scene === 'channel') ctx.flockStore.addChannelMessage(sceneRec.sceneId, { senderType: 'agent', senderId: sceneRec.agentId, content })
+            else if (sceneRec.scene === 'dm') ctx.flockStore.addDmMessage(sceneRec.sceneId, { senderType: 'agent', senderId: sceneRec.agentId, content })
+          } else {
+            ctx.flockStore.addMessage(conversationId, { role: 'assistant', content, turn })
+          }
           // 把【完整消息】推给前端（对齐官方 trajectory：每条 assistant 消息以
-          // assistant/message 的完整块为权威）。这样同一 turn 内子 Agent 派发后的多段
-          // assistant 输出能逐条显示，而不是只依赖 text-delta 累积/丢失。
-          run?.message?.(content, turn)
+          // assistant/message 的完整块为权威）。scene 场景带上 scene 上下文。
+          run?.message?.(content, turn, sceneRec ? { scene: sceneRec.scene, sceneId: sceneRec.sceneId, agentId: sceneRec.agentId } : undefined)
           if (run) {
             run.buf = '' // 以完整消息为准
             run.committed = true // 标记已落库，turn/end 不再兜底补落
@@ -684,6 +697,62 @@ export function apply(ctx) {
     return sel.selection.current
   }
 
+  // ===== 多 Agent 协作平台：频道/私信场景的 Agent 执行单元 =====
+
+  /** 取（或创建）某个 Agent 成员在该 scene（频道/私信）里的独立执行单元（DSH session），并注入该 Agent 固定 model。
+   *  @param scene   'channel' | 'dm'
+   *  @param sceneId 频道/私信 id
+   *  @param agentDef { id, name, provider, model, prompt }
+   *  @returns { scene, sceneId, agent, agentId, conversationId, sessionId }
+   */
+  async function ensureSceneAgent(scene, sceneId, agentDef) {
+    const key = `${sceneId}#${agentDef.id}`
+    const existing = sceneAgents.get(key)
+    if (existing?.agent && ctx.agents.get(existing.sessionId)) {
+      return existing
+    }
+    let rec = sceneAgents.get(key)
+    let conv
+    if (rec && rec.conversationId) {
+      conv = ctx.flockStore.getConversation(rec.conversationId)
+    }
+    if (!conv) {
+      // 为该 scene+agent 建一条隐藏 conversation（kind=channel|dm），复用 inbox 的 session/事件链路。
+      conv = ctx.flockStore.createConversation({
+        kind: scene,
+        title: `${agentDef.name} · ${scene === 'channel' ? '频道' : '私信'}`,
+        workspace: conversationCwd(),
+      })
+    }
+    const { agent, sessionId } = await ensureSession(conv)
+    // 注入该 Agent 固定 model（模型是 Agent 属性，会话内不改，只能去配置中心改）。
+    await selectModel(conv.id, { provider: agentDef.provider, model: agentDef.model })
+    rec = { scene, sceneId, agent, agentId: agentDef.id, conversationId: conv.id, sessionId }
+    sceneAgents.set(key, rec)
+    sceneAgentBySession.set(sessionId, key)
+    return rec
+  }
+
+  /** 把一条用户/协作消息派发给 scene 内的多个目标 Agent。
+   *  @param opts { scene, sceneId, targetAgents: agentDef[], content, sinks } —— sinks 是每 Agent 的回调 { delta, end, error }。
+   *  @returns 每个 Agent 的分发结果。
+   */
+  async function dispatchSceneMessage({ scene, sceneId, targetAgents, content, sinks }) {
+    const results = []
+    for (const agentDef of targetAgents) {
+      try {
+        const unit = await ensureSceneAgent(scene, sceneId, agentDef)
+        // 为该 Agent 的 run 挂 sinks（若提供）；否则内部用默认空 sinks。
+        const runSinks = sinks ? sinks(agentDef) : undefined
+        const r = await send(unit.conversationId, content, runSinks)
+        results.push({ agentId: agentDef.id, ok: true, accepted: r?.accepted ?? true, sessionId: unit.sessionId })
+      } catch (e) {
+        results.push({ agentId: agentDef.id, ok: false, error: String(e?.message ?? e) })
+      }
+    }
+    return results
+  }
+
   /** 可选模式（agent preset 列表）：{ id, name, description }，供前端模式下拉。 */
   async function listPresets() {
     const presets = ctx.get('agentPresets')
@@ -1000,5 +1069,8 @@ export function apply(ctx) {
     resolveQuestion,
     sessionPermission,
     setPermission,
+    // 多 Agent 协作平台：频道/私信场景的 Agent 执行单元与消息派发。
+    ensureSceneAgent,
+    dispatchSceneMessage,
   })
 }

@@ -58,6 +58,41 @@ function readJsonBody(req) {
   })
 }
 
+/** 本地单用户：启动时若不存在则随机生成一个昵称。 */
+function defaultNickname() {
+  const NICKNAMES = ['小林', '小蓝', '小新', '小舟', '阿澜', '小满', '小曦', '小瑜', '小禾', '小澈']
+  const n = NICKNAMES[Math.floor(Math.random() * NICKNAMES.length)]
+  return `${n}${Math.floor(Math.random() * 100)}`
+}
+
+/** 默认头像：生成一个以用户名首字为内容的色块标识（无图片时前端渲染首字）。 */
+function defaultAvatar() {
+  return ''
+}
+
+/** 从文本中提取 @定向的 Agent 名（按 name 精确匹配）。返回命中的 name 数组；无任何 @时返回空数组。 */
+function parseAtMentions(content) {
+  const names = []
+  if (typeof content !== 'string') return names
+  // 匹配 @后跟中/英文单词（中文名可含中文，英文名可含字母数字_-）；@ 后到空白/标点结束。
+  const re = /@([\u4e00-\u9fa5A-Za-z0-9_\-]+)/g
+  let m
+  while ((m = re.exec(content))) names.push(m[1])
+  return names
+}
+
+/** 取某频道的 agent 成员定义（含 provider/model），供派发使用。无频道/成员则空数组。 */
+function channelAgentMembers(store, channelId) {
+  const members = store.listChannelMembers(channelId)
+  const agents = []
+  for (const mem of members) {
+    if (mem.memberType !== 'agent') continue
+    const a = store.getAgent(mem.memberId)
+    if (a) agents.push(a)
+  }
+  return agents
+}
+
 /**
  * 把前端发送给 DSH 的用户文本还原为用户可读的展示文本：
  *   1) canonical mention `@[label](dsh-session:<id>)` → `@label`（去 ID，用户看得懂）
@@ -797,6 +832,260 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // 多 Agent 协作平台：当前用户（本地单用户，启动时随机创建）
+  if (rest.length === 1 && rest[0] === 'users') {
+    if (method === 'GET') {
+      // GET /flock/v1/users/me：当前用户；无则创建一个默认用户。
+      let me = store.getMe()
+      if (!me) me = store.createUser({ nickname: defaultNickname(), bio: '', avatar: defaultAvatar() })
+      writeJson(res, 200, { ok: true, user: me })
+      return
+    }
+    if (method === 'PUT') {
+      const body = await readJsonBody(req)
+      let me = store.getMe()
+      if (!me) me = store.createUser({ nickname: body.nickname ?? defaultNickname(), bio: body.bio ?? '', avatar: body.avatar ?? defaultAvatar() })
+      else store.updateUser(me.id, { nickname: body.nickname ?? me.nickname, bio: body.bio ?? me.bio, avatar: body.avatar ?? me.avatar })
+      writeJson(res, 200, { ok: true, user: store.getUser(me.id) })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
+  // 多 Agent 协作平台：Agent 成员 CRUD
+  if (rest[0] === 'agents') {
+    if (rest.length === 1 && method === 'GET') {
+      writeJson(res, 200, { ok: true, agents: store.listAgents() })
+      return
+    }
+    if (rest.length === 1 && method === 'POST') {
+      const body = await readJsonBody(req)
+      const agent = store.createAgent({
+        name: String(body.name ?? '').trim() || 'Agent',
+        description: body.description ?? '',
+        provider: body.provider ?? 'deepseek-official',
+        model: body.model ?? 'deepseek-v4-flash',
+        abilities: body.abilities ?? [],
+        prompt: body.prompt ?? '',
+        avatar: body.avatar ?? '',
+        system_prompt: body.systemPrompt ?? '',
+      })
+      writeJson(res, 201, { ok: true, agent })
+      return
+    }
+    if (rest.length === 2 && method === 'PUT') {
+      const id = rest[1]
+      const body = await readJsonBody(req)
+      const agent = store.getAgent(id)
+      if (!agent) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      store.updateAgent(id, {
+        name: body.name ?? agent.name,
+        description: body.description ?? agent.description,
+        provider: body.provider ?? agent.provider,
+        model: body.model ?? agent.model,
+        abilities: body.abilities ?? agent.abilities,
+        prompt: body.prompt ?? agent.prompt,
+        avatar: body.avatar ?? agent.avatar,
+        system_prompt: body.systemPrompt ?? agent.systemPrompt,
+      })
+      writeJson(res, 200, { ok: true, agent: store.getAgent(id) })
+      return
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      store.deleteAgent(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
+  // 多 Agent 协作平台：频道完整 CRUD + 成员管理
+  if (rest[0] === 'channels') {
+    if (rest.length === 1 && method === 'GET') {
+      writeJson(res, 200, { ok: true, channels: store.listChannels() })
+      return
+    }
+    if (rest.length === 1 && method === 'POST') {
+      const body = await readJsonBody(req)
+      const me = store.getMe()
+      const channel = store.createChannel({
+        name: String(body.name ?? '').trim() || '新频道',
+        description: body.description ?? '',
+        ownerType: 'user',
+        ownerId: me?.id ?? 'local',
+      })
+      // 创建者自动加入频道成员（user）。
+      if (me) store.addChannelMember(channel.id, { memberType: 'user', memberId: me.id })
+      writeJson(res, 201, { ok: true, channel })
+      return
+    }
+    if (rest.length === 2 && method === 'GET') {
+      const id = rest[1]
+      const channel = store.getChannel(id)
+      if (!channel) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      const members = store.listChannelMembers(id)
+      writeJson(res, 200, { ok: true, channel, members })
+      return
+    }
+    if (rest.length === 2 && method === 'PUT') {
+      const id = rest[1]
+      const channel = store.getChannel(id)
+      if (!channel) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      const body = await readJsonBody(req)
+      store.updateChannel(id, { name: body.name ?? channel.name, description: body.description ?? channel.description })
+      writeJson(res, 200, { ok: true, channel: store.getChannel(id) })
+      return
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      store.deleteChannel(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    // 成员：GET/POST/DELETE /channels/:id/members
+    if (rest.length === 3 && rest[2] === 'members') {
+      const id = rest[1]
+      const channel = store.getChannel(id)
+      if (!channel) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      if (method === 'GET') {
+        writeJson(res, 200, { ok: true, channelId: id, members: store.listChannelMembers(id) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        store.addChannelMember(id, { memberType: body.memberType ?? 'agent', memberId: String(body.memberId ?? '') })
+        writeJson(res, 200, { ok: true, channelId: id })
+        return
+      }
+      if (method === 'DELETE') {
+        const body = await readJsonBody(req)
+        store.removeChannelMember(id, body.memberType ?? 'agent', String(body.memberId ?? ''))
+        writeJson(res, 200, { ok: true, channelId: id })
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    // 消息：GET/POST /channels/:id/messages
+    if (rest.length === 3 && rest[2] === 'messages') {
+      const id = rest[1]
+      const channel = store.getChannel(id)
+      if (!channel) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      if (method === 'GET') {
+        writeJson(res, 200, { ok: true, channelId: id, messages: store.listChannelMessages(id) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        const senderType = body.senderType ?? 'user'
+        const content = String(body.content ?? '')
+        const msg = store.addChannelMessage(id, {
+          senderType,
+          senderId: String(body.senderId ?? ''),
+          content,
+          threadParentId: body.threadParentId ?? undefined,
+        })
+        // 用户/Agent 消息派发：@定向（按 Agent name 匹配）→ 只发给命中的 Agent；无 @→ 频道内全部 Agent 成员。
+        // Agent 成员回复由 flock-runtime 的 handleSessionEvent 落库回 channel_messages，此处异步触发不阻塞响应。
+        if (senderType === 'user') {
+          const rt = ctx.get('flockRuntime')
+          if (rt && typeof rt.dispatchSceneMessage === 'function') {
+            const allAgents = channelAgentMembers(store, id)
+            const mentionNames = parseAtMentions(content)
+            const targets = mentionNames.length
+              ? allAgents.filter((a) => mentionNames.includes(a.name))
+              : allAgents
+            if (targets.length) {
+              // 后台派发（不等待 Agent 完成），回复落库到 channel_messages，前端轮询/SSE 刷新可见。
+              void rt.dispatchSceneMessage({
+                scene: 'channel',
+                sceneId: id,
+                targetAgents: targets.map((a) => ({ id: a.id, name: a.name, provider: a.provider, model: a.model, prompt: a.prompt })),
+                content,
+                sinks: undefined,
+              }).catch((e) => {
+                try { ctx.logger?.warn?.(`[flock-app] channel dispatch failed: ${String(e?.message ?? e)}`) } catch {}
+              })
+            }
+          }
+        }
+        writeJson(res, 201, { ok: true, message: msg })
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
+  // 多 Agent 协作平台：私信（DM）
+  if (rest[0] === 'dms') {
+    if (rest.length === 1 && method === 'GET') {
+      writeJson(res, 200, { ok: true, dms: store.listDms() })
+      return
+    }
+    if (rest.length === 1 && method === 'POST') {
+      const body = await readJsonBody(req)
+      const me = store.getMe()
+      const agentId = String(body.agentId ?? '')
+      if (!agentId) { writeJson(res, 400, { ok: false, error: { code: 'bad-request' } }); return }
+      const dm = store.getOrCreateDm(me?.id ?? 'local', agentId)
+      writeJson(res, 201, { ok: true, dm })
+      return
+    }
+    // GET/POST /dms/:id/messages
+    if (rest.length === 3 && rest[2] === 'messages') {
+      const id = rest[1]
+      const dm = store.getDm(id)
+      if (!dm) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      if (method === 'GET') {
+        writeJson(res, 200, { ok: true, dmId: id, messages: store.listDmMessages(id) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        const senderType = body.senderType ?? 'user'
+        const msg = store.addDmMessage(id, {
+          senderType,
+          senderId: String(body.senderId ?? ''),
+          content: String(body.content ?? ''),
+        })
+        // 私信派发：发给该 DM 对应的 Agent（dm.user_id/agent_id）。Agent 回复落库回 dm_messages。
+        if (senderType === 'user') {
+          const dm = store.getDm(id)
+          const agentDef = dm ? store.getAgent(dm.agentId) : undefined
+          if (agentDef) {
+            const rt = ctx.get('flockRuntime')
+            if (rt && typeof rt.dispatchSceneMessage === 'function') {
+              void rt.dispatchSceneMessage({
+                scene: 'dm',
+                sceneId: id,
+                targetAgents: [{ id: agentDef.id, name: agentDef.name, provider: agentDef.provider, model: agentDef.model, prompt: agentDef.prompt }],
+                content: String(body.content ?? ''),
+                sinks: undefined,
+              }).catch((e) => {
+                try { ctx.logger?.warn?.(`[flock-app] dm dispatch failed: ${String(e?.message ?? e)}`) } catch {}
+              })
+            }
+          }
+        }
+        writeJson(res, 201, { ok: true, message: msg })
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      store.deleteDm(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
   // settings：设置功能（capabilities / general / general/*）。
   if (rest[0] === 'settings') {
     // 顶层兜底：任何未捕获 rejection 都转 500，绝不冒泡干掉 DSH 进程。
@@ -1317,12 +1606,18 @@ export function apply(ctx) {
     addMessage: (conversationId, msg) => store.addMessage(conversationId, msg),
     listMessages: (conversationId) => store.listMessages(conversationId),
     getConversation: (id) => store.getConversation(id),
+    createConversation: (opts) => store.createConversation(opts),
     setConversationSessionId: (id, dshSessionId) =>
       store.setConversationSessionId(id, dshSessionId),
     setConversationStatus: (id, status) => store.setConversationStatus(id, status),
     setWorkspace: (id, workspace) => store.setWorkspace(id, workspace),
     setPinned: (id, pinned) => store.setPinned(id, pinned),
     renameConversation: (id, title) => store.renameConversation(id, title),
+    // 多 Agent 协作平台：频道/私信场景的落库服务（flock-runtime 的 handleSessionEvent 会写 Agent 回复）。
+    addChannelMessage: (channelId, msg) => store.addChannelMessage(channelId, msg),
+    listChannelMessages: (channelId) => store.listChannelMessages(channelId),
+    addDmMessage: (dmId, msg) => store.addDmMessage(dmId, msg),
+    listDmMessages: (dmId) => store.listDmMessages(dmId),
   }
   ctx.provide('flockStore', flockStore)
 
