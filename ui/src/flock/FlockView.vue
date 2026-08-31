@@ -55,6 +55,17 @@ import {
   createDm,
   fetchMe,
   type UserInfo,
+  type ChannelInfo,
+  type ChannelMember,
+  type ChannelMessage,
+  fetchChannels,
+  createChannel,
+  deleteChannel,
+  fetchChannelDetail,
+  fetchChannelMessages,
+  postChannelMessage,
+  addChannelMember,
+  removeChannelMember,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -236,6 +247,166 @@ async function startDmWith(agent: AgentInfo) {
   } catch (e) {
     console.error("create dm failed:", e);
   }
+}
+
+// —— 多 Agent 协作平台：频道（一级容器，可含多个 Agent 成员，@定向/广播派发）——
+const channels = ref<ChannelInfo[]>([]);
+const activeChannelId = ref<string | null>(null);
+/** 当前频道详情（含成员）。 */
+const channelDetail = ref<{ channel: ChannelInfo; members: ChannelMember[] } | null>(null);
+/** 当前频道消息。 */
+const channelMsgs = ref<ChannelMessage[]>([]);
+const channelsError = ref("");
+/** 频道消息输入框。 */
+const channelInput = ref("");
+/** 频道成员管理面板是否展开。 */
+const channelMemberOpen = ref(false);
+/** 频道内消息轮询定时器（Agent 异步回复后刷新可见）。 */
+let channelPollTimer: ReturnType<typeof setInterval> | null = null;
+const activeChannel = computed<ChannelInfo | null>(() => {
+  if (!activeChannelId.value) return null;
+  return channels.value.find((c) => c.id === activeChannelId.value) ?? null;
+});
+
+async function refreshChannels() {
+  try {
+    const r = await fetchChannels();
+    channels.value = r.ok ? r.channels : [];
+    channelsError.value = "";
+    if (activeChannelId.value && !channels.value.some((c) => c.id === activeChannelId.value)) {
+      activeChannelId.value = null;
+      channelDetail.value = null;
+      channelMsgs.value = [];
+    }
+  } catch (e) {
+    channelsError.value = `读取频道列表失败：${String(e)}`;
+  }
+}
+
+async function openChannel(id: string) {
+  activeChannelId.value = id;
+  channelDetail.value = null;
+  channelMsgs.value = [];
+  try {
+    const [d, m] = await Promise.all([fetchChannelDetail(id), fetchChannelMessages(id)]);
+    if (d.ok) channelDetail.value = { channel: d.channel, members: d.members };
+    if (m.ok) channelMsgs.value = m.messages;
+  } catch (e) {
+    channelsError.value = `打开频道失败：${String(e)}`;
+  }
+}
+
+function startChannelCreate() {
+  const name = prompt("新频道名称：");
+  if (!name || !name.trim()) return;
+  void (async () => {
+    try {
+      const r = await createChannel({ name: name.trim() });
+      if (r.ok) {
+        await refreshChannels();
+        void openChannel(r.channel.id);
+      }
+    } catch (e) {
+      channelsError.value = `创建频道失败：${String(e)}`;
+    }
+  })();
+}
+
+async function removeActiveChannel() {
+  const c = activeChannel.value;
+  if (!c) return;
+  if (!confirm(`删除频道「${c.name}」？该操作不可撤销。`)) return;
+  try {
+    await deleteChannel(c.id);
+    activeChannelId.value = null;
+    channelDetail.value = null;
+    channelMsgs.value = [];
+    await refreshChannels();
+  } catch (e) {
+    channelsError.value = `删除频道失败：${String(e)}`;
+  }
+}
+
+/** 当前用户在频道的昵称（本地单用户，缺省“你”）。 */
+function channelSenderName(): string {
+  return currentUser.value?.nickname || "你";
+}
+
+async function sendChannelMessage() {
+  const raw = channelInput.value.trim();
+  if (!raw || !activeChannelId.value) return;
+  channelInput.value = "";
+  try {
+    const r = await postChannelMessage(activeChannelId.value, {
+      senderType: "user",
+      senderId: currentUser.value?.id ?? "",
+      content: raw,
+    });
+    if (r.ok) {
+      channelMsgs.value = [...channelMsgs.value, r.message];
+      // Agent 回复由 flock-runtime 异步落库；启动轮询刷新。
+      startChannelPolling();
+    }
+  } catch (e) {
+    channelsError.value = `发送消息失败：${String(e)}`;
+    channelInput.value = raw;
+  }
+}
+
+async function refreshChannelMessages() {
+  if (!activeChannelId.value) return;
+  try {
+    const r = await fetchChannelMessages(activeChannelId.value);
+    if (r.ok) channelMsgs.value = r.messages;
+  } catch {
+    /* 轮询临时失败忽略 */
+  }
+}
+function startChannelPolling() {
+  stopChannelPolling();
+  channelPollTimer = setInterval(() => void refreshChannelMessages(), 2000);
+}
+function stopChannelPolling() {
+  if (channelPollTimer) {
+    clearInterval(channelPollTimer);
+    channelPollTimer = null;
+  }
+}
+
+/** 把某 Agent 加入当前频道成员。 */
+async function addAgentToChannel(agent: AgentInfo) {
+  if (!activeChannelId.value) return;
+  try {
+    await addChannelMember(activeChannelId.value, { memberType: "agent", memberId: agent.id });
+    const d = await fetchChannelDetail(activeChannelId.value);
+    if (d.ok) channelDetail.value = { channel: d.channel, members: d.members };
+  } catch (e) {
+    channelsError.value = `添加成员失败：${String(e)}`;
+  }
+}
+
+/** 从当前频道移除某 Agent 成员。 */
+async function removeAgentFromChannel(member: ChannelMember) {
+  if (!activeChannelId.value) return;
+  try {
+    await removeChannelMember(activeChannelId.value, { memberType: "agent", memberId: member.memberId });
+    const d = await fetchChannelDetail(activeChannelId.value);
+    if (d.ok) channelDetail.value = { channel: d.channel, members: d.members };
+  } catch (e) {
+    channelsError.value = `移除成员失败：${String(e)}`;
+  }
+}
+
+/** 频道消息发送者显示名：Agent 成员 → 名称；用户 → 昵称。 */
+function channelSenderLabel(m: ChannelMessage): string {
+  if (m.senderType === "user") return channelSenderName();
+  const agent = agents.value.find((a) => a.id === m.senderId);
+  return agent?.name || m.senderId || "Agent";
+}
+
+/** 频道消息时间。 */
+function channelTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 /** 离开“对话”页时记住当前打开的会话，切回时恢复上次的会话视图。 */
@@ -1012,6 +1183,17 @@ const current = computed(() => {
     }));
     return { ...v, list };
   }
+  if (mode.value === "channels") {
+    // channels 列表用后端真实频道（覆盖静态 mock）。
+    const list: ListItem[] = channels.value.map((c) => ({
+      kind: "channel",
+      title: c.name,
+      sub: c.description || "频道",
+      time: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      active: c.id === activeChannelId.value,
+    }));
+    return { ...v, list };
+  }
   if (mode.value !== "inbox") return v;
   // inbox 列表用后端会话（覆盖静态 mock）
   const kw = searchQuery.value.trim().toLowerCase();
@@ -1059,6 +1241,8 @@ function isPinned(cid: string): boolean {
 
 const titleName = computed(() => {
   if (mode.value === "inbox" && !inboxStarted.value) return "Flock";
+  if (mode.value === "channels") return activeChannel.value ? `# ${activeChannel.value.name}` : "频道";
+  if (mode.value === "agents") return activeAgent.value ? activeAgent.value.name : "Agents";
   return sessionTitle.value || current.value.name;
 });
 
@@ -1118,6 +1302,13 @@ function switchMode(m: NavMode) {
       activeAgentId.value = agents.value[0].id;
     }
   }
+  if (m === "channels") {
+    // 切到频道页：刷新频道列表；有频道时默认选中第一个。
+    void refreshChannels();
+    if (!activeChannelId.value && channels.value.length) {
+      activeChannelId.value = channels.value[0].id;
+    }
+  }
   if (m === "inbox") {
     // 回到“对话”页：恢复上次离开时的会话视图（而不是空的主区域）。
     const lastId = lastInboxConvId.value;
@@ -1144,6 +1335,13 @@ function selectAgentFromList(item: ListItem) {
   if (!a) return;
   activeAgentId.value = a.id;
   agentEditing.value = null;
+}
+
+/** channels 列表点击：按标题找到频道并打开。 */
+function selectChannelFromList(item: ListItem) {
+  const c = channels.value.find((x) => x.name === item.title);
+  if (!c) return;
+  void openChannel(c.id);
 }
 
 // —— 设置页（三栏）——
@@ -1494,6 +1692,9 @@ function newItem() {
   } else if (mode.value === "agents") {
     // “＋ 新建 Agent”：进入新建编辑态。
     startAgentCreate();
+  } else if (mode.value === "channels") {
+    // “＋ 新建频道”：输入名称创建。
+    startChannelCreate();
   }
 }
 
@@ -1509,9 +1710,10 @@ function greeting(): string {
 onMounted(() => {
   startApprovalPolling();
   startQuestionPolling();
-  onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); });
+  onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); stopChannelPolling(); });
   void refreshConversations();
   void refreshAgents();
+  void refreshChannels();
   void (async () => {
     try {
       const r = await fetchMe();
@@ -1590,6 +1792,11 @@ watch(
   // streamTextByConv / msgsByConv 是 reactive 对象；deep 确保数组 push 与文本累积触发。
   { deep: true, flush: "post" },
 );
+
+// 离开频道视图时停止频道消息轮询（Agent 回复轮询只在频道页内进行）。
+watch(mode, (m) => {
+  if (m !== "channels") stopChannelPolling();
+});
 </script>
 
 <template>
@@ -1641,7 +1848,7 @@ watch(
           class="item"
           @mouseenter="hoverConvId = item.convId ?? null"
           @mouseleave="hoverConvId = null; menuConvId = null"
-          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : switchMode(mode)"
+          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : switchMode(mode)"
         >
           <div class="aw">
             <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
@@ -1918,6 +2125,77 @@ watch(
           </template>
         </div>
 
+        <!-- 频道视图 -->
+        <div v-else-if="mode === 'channels'" class="channel-page">
+          <template v-if="activeChannel">
+            <div class="ch-head">
+              <div class="ch-info">
+                <h1># {{ activeChannel.name }}</h1>
+                <div v-if="activeChannel.description" class="ch-desc">{{ activeChannel.description }}</div>
+              </div>
+              <div class="ch-actions">
+                <button class="btn" type="button" @click="channelMemberOpen = !channelMemberOpen">
+                  {{ channelMemberOpen ? '收起成员' : '成员管理' }}
+                </button>
+                <button class="btn danger" type="button" @click="removeActiveChannel">删除</button>
+              </div>
+            </div>
+            <!-- 成员管理面板 -->
+            <div v-if="channelMemberOpen" class="ch-members-panel">
+              <div class="ch-members-list">
+                <div class="sec-title">当前成员</div>
+                <div class="ch-member-row" v-for="m in channelDetail?.members ?? []" :key="m.memberId">
+                  <span class="ch-member-type">{{ m.memberType === 'user' ? '👤' : '🤖' }}</span>
+                  <span>{{ m.memberType === 'user' ? channelSenderName() : (agents.find(a => a.id === m.memberId)?.name || m.memberId) }}</span>
+                  <button v-if="m.memberType === 'agent'" class="btn danger small" @click="removeAgentFromChannel(m)">移除</button>
+                </div>
+              </div>
+              <div class="ch-add-agent">
+                <div class="sec-title">添加 Agent 到频道</div>
+                <div class="ch-avail-agents">
+                  <div v-for="a in agents" :key="a.id" class="ch-agent-pick" @click="addAgentToChannel(a)">
+                    <span class="ch-agent-name">{{ a.name }}</span>
+                    <span class="ch-agent-desc">{{ a.description || a.model }}</span>
+                  </div>
+                  <div v-if="!agents.length" class="ch-empty">暂无可用 Agent，请先创建</div>
+                </div>
+              </div>
+            </div>
+            <!-- 频道消息区 -->
+            <div class="ch-msgs">
+              <div v-for="m in channelMsgs" :key="m.id" class="msg" :class="m.senderType === 'user' ? 'human' : 'flock'">
+                <div class="ma">{{ m.senderType === 'user' ? channelSenderName().slice(0,1).toUpperCase() : channelSenderLabel(m).slice(0,1).toUpperCase() }}</div>
+                <div>
+                  <div class="meta">
+                    <strong>{{ channelSenderLabel(m) }}</strong>
+                    <span> · {{ channelTime(m.createdAt) }}</span>
+                  </div>
+                  <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
+                </div>
+              </div>
+              <div v-if="!channelMsgs.length" class="ch-empty">暂无消息，发送第一条消息开始对话。</div>
+            </div>
+            <!-- 频道输入框 -->
+            <div class="ch-composer">
+              <div class="ch-input-wrap">
+                <input
+                  v-model="channelInput"
+                  class="ch-input"
+                  placeholder="写消息…（@Agent名 可定向派发）"
+                  @keydown.enter.prevent="sendChannelMessage"
+                />
+                <button class="send-round" type="button" @click="sendChannelMessage" :disabled="!channelInput.trim()">↑</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="agent-empty">
+              <p v-if="channelsError" class="af-error">{{ channelsError }}</p>
+              <p v-else>请从左侧列表选择一个频道，或点击「＋ 新建频道」创建。</p>
+            </div>
+          </template>
+        </div>
+
         <!-- 知识库视图 -->
         <div v-else-if="current.showKnowledge" class="knowledge">
           <p class="k-title"><strong>品牌与设计</strong></p>
@@ -2050,7 +2328,7 @@ watch(
 
       <!-- 输入区：空态首页用中间大框（上面），一旦开始对话/新建才显示底部 composer -->
       <div
-        v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge"
+        v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge && mode !== 'channels'"
         class="composer"
       >
         <!-- Agent 待办清单：输入框上方；默认折叠摘要，点击展开详情 -->
@@ -2440,6 +2718,30 @@ watch(
 .af-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
 .agent-empty { color: var(--muted); font-size: 14px; padding: 24px 0; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.small { padding: 4px 8px; font-size: 11px; }
+
+/* —— 频道视图 —— */
+.channel-page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.ch-head { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+.ch-info h1 { font-size: 20px; }
+.ch-desc { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.ch-actions { display: flex; gap: 8px; }
+.ch-members-panel { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+.ch-members-list { margin-bottom: 12px; }
+.ch-member-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+.ch-member-type { font-size: 16px; }
+.ch-add-agent { }
+.ch-avail-agents { display: flex; flex-wrap: wrap; gap: 6px; }
+.ch-agent-pick { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; background: var(--bg); }
+.ch-agent-pick:hover { border-color: var(--accent); background: var(--soft); }
+.ch-agent-name { font-size: 13px; font-weight: 600; }
+.ch-agent-desc { font-size: 11px; color: var(--muted); }
+.ch-msgs { flex: 1; overflow-y: auto; padding: 8px 0; }
+.ch-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 24px; }
+.ch-composer { border-top: 1px solid var(--border); padding: 10px 0; }
+.ch-input-wrap { display: flex; gap: 8px; align-items: center; }
+.ch-input { flex: 1; background: var(--field-bg); border: 1px solid var(--ctrl-border); border-radius: 10px; color: var(--text); font: inherit; font-size: 13px; padding: 10px 14px; outline: 0; }
+.ch-input:focus { border-color: var(--accent); }
 
 .knowledge { color: var(--muted); font-size: 14px; line-height: 1.6; }
 .knowledge .k-title { color: var(--text); margin-bottom: 10px; }
