@@ -329,17 +329,15 @@ export function apply(ctx) {
   ctx.on('session/event', handleSessionEvent)
 
   // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝”。
-  //    DSH 0.1.2 的 approval/request 是 **agent-scoped waterfall**：`ctx.approval` 通过
-  //    `scopeTarget(agent, agent)` 只在【该 agent 的 scoped ctx】上派发事件，宿主 ctx 收不到。
-  //    因此 answerer 必须挂在 agent.ctx 上（对齐 0.1.1 之前的宿主监听，改为 per-agent）。 ——
+  //    对齐官方 acp：answerer 在【宿主 ctx】用 ctx.on('approval/request') 注册。DSH 的 scope 机制
+  //    让宿主（祖先）ctx 的监听器能收到派发给 agent scope 的事件（event admission 向上拓展）。
+  //    返回 outcome 即作答；不调 next() 代表该监听器即为终端 answerer。
   const pendingApprovals = new Map()
-  function installAgentApproval(agent) {
-    const agentCtx = agent.ctx
-    if (agentCtx._flockApprovalInstalled) return
-    agentCtx._flockApprovalInstalled = true
-    agentCtx.on('approval/request', async (req, next) => {
-      // 作为该 agent 的 answerer 接管（本 profile 无官方 web，无其它交互 answerer）。
-      // waterfall 语义：返回 outcome 即作答；不调用 next()（无需委托给其它 answerer）。
+  function installApprovalAnswerer() {
+    if (pendingApprovals._installed) return
+    pendingApprovals._installed = true
+    ctx.on('approval/request', async (req, next) => {
+      ctx.logger?.warn?.(`[flock-runtime][diag] approval/request received tool=${req?.toolName} agent=${req?.agent?.id}`)
       const id = randomUUID()
       const outcome = await new Promise((resolve) => {
         const finish = (o) => { pendingApprovals.delete(id); resolve(o) }
@@ -351,7 +349,6 @@ export function apply(ctx) {
           reason: req.reason ?? '',
           callId: req.callId ?? null,
           agentId: (req.agent && req.agent.id) || null,
-          // 反查审批属于哪个 Flock 会话（agent id = DSH session id → bySession 映射）。
           conversationId: (req.agent && bySession.get(req.agent.id)) || null,
         })
         req.signal?.addEventListener('abort', () => { clearTimeout(timer); finish('cancelled') })
@@ -359,6 +356,7 @@ export function apply(ctx) {
       return outcome
     })
   }
+  installApprovalAnswerer()
 
   /** 未决审批列表（供前端轮询弹审批卡）。 */
   function listPendingApprovals() {
@@ -380,16 +378,15 @@ export function apply(ctx) {
     return { ok: true }
   }
 
-  // —— 用户决策（ask_user_question）：为每个 agent 在 agent.ctx 上注册 `user-questions/request` 的
-  //    agent-scoped waterfall answerer，把 Agent 的问题/方案抛给前端弹决策窗口，等用户选择/回答后回传。
-  //    DSH 0.1.2 的 `ctx.userQuestions.ask()` 走 `ctx.waterfall(scopeTarget(agent,agent), 'user-questions/request', ...)`，
-  //    是 agent-scoped waterfall；旧版 `registerProvider({ask})` 在新版不存在，需改为 per-agent 监听。 ——
+  // —— 用户决策（ask_user_question）：在【宿主 ctx】用 ctx.on('user-questions/request') 注册 waterfall
+  //    answerer（对齐官方：ctx.userQuestions.ask() 走 agent-scoped waterfall，宿主/祖先 ctx 监听器
+  //    能收到 agent scope 派发的事件）。把 Agent 的问题/方案抛给前端弹决策窗口，等用户选择/回答后回传。
   const pendingQuestions = new Map() // id → { finish, reject, conversationId, questions }
-  function installAgentQuestions(agent) {
-    const agentCtx = agent.ctx
-    if (agentCtx._flockQuestionsInstalled) return
-    agentCtx._flockQuestionsInstalled = true
-    agentCtx.on('user-questions/request', async (request, next) => {
+  function installQuestionAnswerer() {
+    if (pendingQuestions._installed) return
+    pendingQuestions._installed = true
+    ctx.on('user-questions/request', async (request, next) => {
+      ctx.logger?.warn?.(`[flock-runtime][diag] user-questions/request received agent=${request?.agent?.id} q=${request?.questions?.length}`)
       if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
         return Promise.reject(new Error('ask requires at least one question'))
       }
@@ -404,6 +401,7 @@ export function apply(ctx) {
       })
     })
   }
+  installQuestionAnswerer()
 
   /** 未决用户决策（供前端轮询弹决策窗口）。 */
   function listPendingQuestions() {
@@ -430,10 +428,6 @@ export function apply(ctx) {
     const selection = { current: undefined, assembled: undefined }
     installSelection(agent, selection)
     installFlockIdentity(agent)
-    // 审批/决策 answerer 在新版是 agent-scoped waterfall（在 agent.ctx 上派发），
-    // 因此必须随每个 agent 建立时在 agent.ctx 上注册，宿主 ctx 收不到。
-    installAgentApproval(agent)
-    installAgentQuestions(agent)
     const sel = { agent, selection }
     selectionByConv.set(conversationId, sel)
     return sel
