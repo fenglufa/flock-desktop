@@ -909,7 +909,9 @@ export function apply(ctx) {
     const conv = ctx.flockStore.getConversation(conversationId)
     if (!conv) throw new Error(`conversation not found: ${conversationId}`)
     const { agent } = await ensureSession(conv)
-    return ctx.permissionPresets.current(agent.session.events) ?? null
+    // 新版 permissionPresets.current() 接收 Session 对象（内部读 session.events），
+    // 不再接收 events 数组。传 agent.session（含 .events getter）而非 agent.session.events。
+    return ctx.permissionPresets.current(agent.session) ?? null
   }
 
   /** 设置当前会话权限 preset。 */
