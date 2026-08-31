@@ -328,14 +328,18 @@ export function apply(ctx) {
   }
   ctx.on('session/event', handleSessionEvent)
 
-  // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝” ——
+  // —— 权限审批（approval/request）answerer：把权限请求抛给前端弹卡，等用户“允许一次/拒绝”。
+  //    DSH 0.1.2 的 approval/request 是 **agent-scoped waterfall**：`ctx.approval` 通过
+  //    `scopeTarget(agent, agent)` 只在【该 agent 的 scoped ctx】上派发事件，宿主 ctx 收不到。
+  //    因此 answerer 必须挂在 agent.ctx 上（对齐 0.1.1 之前的宿主监听，改为 per-agent）。 ——
   const pendingApprovals = new Map()
-  function installApprovalAnswerer() {
-    if (pendingApprovals._installed) return
-    pendingApprovals._installed = true
-    ctx.on('approval/request', async (req, next) => {
-      // 作为 UI answerer 接管（本 profile 无官方 web，无其它交互 answerer）。
-      // 若审批服务已决定/其它 handler 短路，交给链。
+  function installAgentApproval(agent) {
+    const agentCtx = agent.ctx
+    if (agentCtx._flockApprovalInstalled) return
+    agentCtx._flockApprovalInstalled = true
+    agentCtx.on('approval/request', async (req, next) => {
+      // 作为该 agent 的 answerer 接管（本 profile 无官方 web，无其它交互 answerer）。
+      // waterfall 语义：返回 outcome 即作答；不调用 next()（无需委托给其它 answerer）。
       const id = randomUUID()
       const outcome = await new Promise((resolve) => {
         const finish = (o) => { pendingApprovals.delete(id); resolve(o) }
@@ -355,7 +359,6 @@ export function apply(ctx) {
       return outcome
     })
   }
-  installApprovalAnswerer()
 
   /** 未决审批列表（供前端轮询弹审批卡）。 */
   function listPendingApprovals() {
@@ -377,40 +380,30 @@ export function apply(ctx) {
     return { ok: true }
   }
 
-  // —— 用户决策（ask_user_question）：注册 UI provider，把 Agent 的问题/方案抛给前端弹决策窗口，
-  //    等用户在窗口里选择/自定义回答后回传。后端只负责挂起与透传，前端负责收集答案。
-  const pendingQuestions = new Map() // id → { finish, conversationId, questions }
-  function installQuestionAnswerer() {
-    if (pendingQuestions._installed) return
-    pendingQuestions._installed = true
-    const uq = ctx.get('userQuestions')
-    if (!uq || typeof uq.registerProvider !== 'function') {
-      ctx.logger?.warn?.('[flock-runtime] userQuestions service unavailable; decision window disabled')
-      return
-    }
-    try {
-      const dispose = uq.registerProvider({
-        ask(request) {
-          if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
-            return Promise.reject(new Error('ask requires at least one question'))
-          }
-          const id = randomUUID()
-          const conversationId = (request.agent && bySession.get(request.agent.id)) || null
-          return new Promise((resolve, reject) => {
-            const finish = (answer) => { if (pendingQuestions.delete(id)) resolve(answer) }
-            const onAbort = () => { if (pendingQuestions.delete(id)) reject(new Error('ASK_ABORTED')) }
-            pendingQuestions.set(id, { finish, reject: onAbort, conversationId, questions: request.questions })
-            if (request.signal?.aborted) { onAbort(); return }
-            request.signal?.addEventListener('abort', onAbort, { once: true })
-          })
-        },
+  // —— 用户决策（ask_user_question）：为每个 agent 在 agent.ctx 上注册 `user-questions/request` 的
+  //    agent-scoped waterfall answerer，把 Agent 的问题/方案抛给前端弹决策窗口，等用户选择/回答后回传。
+  //    DSH 0.1.2 的 `ctx.userQuestions.ask()` 走 `ctx.waterfall(scopeTarget(agent,agent), 'user-questions/request', ...)`，
+  //    是 agent-scoped waterfall；旧版 `registerProvider({ask})` 在新版不存在，需改为 per-agent 监听。 ——
+  const pendingQuestions = new Map() // id → { finish, reject, conversationId, questions }
+  function installAgentQuestions(agent) {
+    const agentCtx = agent.ctx
+    if (agentCtx._flockQuestionsInstalled) return
+    agentCtx._flockQuestionsInstalled = true
+    agentCtx.on('user-questions/request', async (request, next) => {
+      if (!request || !Array.isArray(request.questions) || request.questions.length === 0) {
+        return Promise.reject(new Error('ask requires at least one question'))
+      }
+      const id = randomUUID()
+      const conversationId = (request.agent && bySession.get(request.agent.id)) || null
+      return new Promise((resolve, reject) => {
+        const finish = (answer) => { if (pendingQuestions.delete(id)) resolve(answer) }
+        const onAbort = () => { if (pendingQuestions.delete(id)) reject(new Error('ASK_ABORTED')) }
+        pendingQuestions.set(id, { finish, reject: onAbort, conversationId, questions: request.questions })
+        if (request.signal?.aborted) { onAbort(); return }
+        request.signal?.addEventListener('abort', onAbort, { once: true })
       })
-      ctx.effect(() => dispose, '@flock/dsh-runtime: user-questions provider')
-    } catch (e) {
-      ctx.logger?.error?.(`[flock-runtime] register user-questions provider failed: ${e?.stack ?? e}`)
-    }
+    })
   }
-  installQuestionAnswerer()
 
   /** 未决用户决策（供前端轮询弹决策窗口）。 */
   function listPendingQuestions() {
@@ -437,6 +430,10 @@ export function apply(ctx) {
     const selection = { current: undefined, assembled: undefined }
     installSelection(agent, selection)
     installFlockIdentity(agent)
+    // 审批/决策 answerer 在新版是 agent-scoped waterfall（在 agent.ctx 上派发），
+    // 因此必须随每个 agent 建立时在 agent.ctx 上注册，宿主 ctx 收不到。
+    installAgentApproval(agent)
+    installAgentQuestions(agent)
     const sel = { agent, selection }
     selectionByConv.set(conversationId, sel)
     return sel

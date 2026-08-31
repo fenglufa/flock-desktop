@@ -70,7 +70,7 @@ dsh-tool-subagent dsh-tool-subagent-control dsh-tool-subagent-report
 dsh-tool-todo dsh-tool-goal dsh-tool-ralph dsh-tool-workflow dsh-tool-web
 dsh-sandbox-local dsh-sandbox-policy dsh-fs-sandbox dsh-fs-observation-policy
 dsh-subprocess-local dsh-shell-env dsh-bash-sandbox dsh-pwsh-sandbox
-dsh-permission-presets dsh-user-approval dsh-llm-retry dsh-llm-deepseek
+dsh-permission-presets dsh-user-approval dsh-tool-ask-user dsh-user-questions dsh-llm-retry dsh-llm-deepseek
 dsh-command-feedback dsh-command-goal dsh-command-compact
 dsh-plan-mode dsh-goal-round-driver dsh-compaction-basic
 dsh-compaction-tool-result-pruner dsh-repeat-tool-reminder
@@ -100,6 +100,12 @@ if [ -f "$PATCH_APP" ]; then
   rm -f "$PATCH_APP.bak"
 fi
 printf '# Disable official /api gateway: Flock speaks /flock/v1 only.\n- id: api-gateway\n  disabled: true\n' >> "$PATCH_APP"
+
+# Activate the model-facing ask_user_question tool (dsh-tool-ask-user) so the
+# agent can pause for a human decision (decision window). dsh-web-app's bundle
+# knows this tool but does not include it; the service layer (dsh-user-questions)
+# is already active via the profile.
+printf '# Activate ask_user_question tool (decision window).\n- insert:\n    - id: tool-ask-user\n      name: "@deepseek-ai/dsh-tool-ask-user"\n' >> "$PATCH_APP"
 
 # Make the Flock plugins self-contained: replace pnpm links with real copies.
 FLOCK_NM="$PROFILE_TMP/profiles/flock/node_modules/@flock"
