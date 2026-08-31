@@ -26,6 +26,8 @@ import {
   type SkillInfo,
   fetchSubagents,
   type SubagentInfo,
+  fetchSubagentTrajectory,
+  type SubagentTrajectory,
   fetchDir,
   uploadAttachment,
   fetchPendingApprovals,
@@ -128,6 +130,29 @@ async function refreshSubagents() {
     subagents.value = r.ok ? r.subagents : [];
   } catch {
     /* 拉取子任务失败不影响主流程，保持现状 */
+  }
+}
+// 展开的子任务轨迹：expandedSubagentId → 该子任务的轨迹块（null = 未展开/加载中）。
+const expandedSubagentId = ref<string | null>(null);
+const subagentTrajectories = ref<Record<string, SubagentTrajectory[]>>({});
+const subagentTrajectoryLoading = ref<Record<string, boolean>>({});
+/** 点击某子任务：展开/收起其轨迹（思考/工具调用/文本）。首次展开时拉取并缓存。 */
+async function toggleSubagentTrajectory(s: SubagentInfo) {
+  if (expandedSubagentId.value === s.id) {
+    expandedSubagentId.value = null;
+    return
+  }
+  expandedSubagentId.value = s.id
+  if (!subagentTrajectories.value[s.id] && !subagentTrajectoryLoading.value[s.id]) {
+    subagentTrajectoryLoading.value[s.id] = true
+    try {
+      const r = await fetchSubagentTrajectory(activeConvId.value ?? "", s.id)
+      subagentTrajectories.value[s.id] = r.ok ? r.trajectory : []
+    } catch {
+      subagentTrajectories.value[s.id] = []
+    } finally {
+      subagentTrajectoryLoading.value[s.id] = false
+    }
   }
 }
 function labelOfTool(name?: string) {
@@ -1626,24 +1651,48 @@ watch(
                 <span v-if="p.note" class="pc-note">{{ p.note }}</span>
               </div>
             </div>
-            <!-- 子任务（subagent）：父会话派生的子 Agent，可展开查看每个子任务的状态 -->
+            <!-- 子任务（subagent）：父会话派生的子 Agent，可展开查看每个子任务的思考/工具调用轨迹 -->
             <div v-if="subagents.length" class="subagent-card">
               <div class="subagent-head">
                 <span class="subagent-title">子任务</span>
                 <span class="subagent-count">{{ subagents.length }}</span>
               </div>
-              <div
-                v-for="s in subagents"
-                :key="s.id"
-                class="subagent-row"
-              >
-                <span class="sa-st" :class="s.activity === 'running' ? 'run' : 'idle'">
-                  <span v-if="s.activity === 'running'" class="pc-spin"></span>
-                  <span v-else>·</span>
-                </span>
-                <span class="sa-label">{{ s.label }}</span>
-                <span class="sa-mode">{{ s.mode === 'continuable' ? '可续' : '一次性' }}</span>
-              </div>
+              <template v-for="s in subagents" :key="s.id">
+                <div
+                  class="subagent-row"
+                  :class="{ active: expandedSubagentId === s.id }"
+                  @click="toggleSubagentTrajectory(s)"
+                >
+                  <span class="sa-st" :class="s.activity === 'running' ? 'run' : 'idle'">
+                    <span v-if="s.activity === 'running'" class="pc-spin"></span>
+                    <span v-else>·</span>
+                  </span>
+                  <span class="sa-label">{{ s.label }}</span>
+                  <span class="sa-mode">{{ s.mode === 'continuable' ? '可续' : '一次性' }}</span>
+                  <span class="sa-caret">{{ expandedSubagentId === s.id ? '▴' : '▾' }}</span>
+                </div>
+                <!-- 展开的子任务轨迹：思考 / 工具调用 / 文本输出 -->
+                <div v-if="expandedSubagentId === s.id" class="subagent-trajectory">
+                  <div v-if="subagentTrajectoryLoading[s.id]" class="traj-loading">加载中…</div>
+                  <template v-else-if="subagentTrajectories[s.id]?.length">
+                    <div
+                      v-for="(t, ti) in subagentTrajectories[s.id]"
+                      :key="ti"
+                      class="traj-block"
+                      :class="t.kind"
+                    >
+                      <div v-if="t.kind === 'reasoning'" class="traj-head">思考</div>
+                      <div v-else-if="t.kind === 'tool'" class="traj-head">
+                        {{ t.type === 'tool-call' ? '⚙ ' + (t.name || 'tool') : (t.error ? '✕ ' : '✓ ') + (t.name || 'tool') }}
+                      </div>
+                      <div v-else class="traj-head">输出</div>
+                      <div v-if="t.text" class="traj-body" style="white-space:pre-wrap">{{ t.text }}</div>
+                      <div v-else-if="t.arguments" class="traj-body" style="white-space:pre-wrap; font-family:monospace">{{ t.arguments }}</div>
+                    </div>
+                  </template>
+                  <div v-else class="traj-empty">暂无轨迹</div>
+                </div>
+              </template>
             </div>
           </template>
           <!-- 其它视图：静态 mock -->
@@ -2117,6 +2166,33 @@ watch(
 .sa-st.idle { color: var(--muted); }
 .sa-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sa-mode { font-size: 10px; color: var(--muted); }
+.sa-caret { font-size: 10px; color: var(--muted); }
+.subagent-row.active { background: var(--ctrl-bg, rgba(255,255,255,.04)); }
+.subagent-row { cursor: pointer; user-select: none; }
+.subagent-row:hover { background: var(--ctrl-bg, rgba(255,255,255,.04)); }
+
+/* —— 子任务展开轨迹：思考 / 工具调用 / 文本输出 —— */
+.subagent-trajectory {
+  padding: 4px 6px 8px 22px;
+  border-top: 1px solid var(--border);
+}
+.traj-loading, .traj-empty { font-size: 11px; color: var(--muted); padding: 4px 0; }
+.traj-block {
+  font-size: 12px;
+  color: var(--text);
+  padding: 5px 0;
+}
+.traj-block + .traj-block { border-top: 1px dashed var(--border); }
+.traj-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.traj-block.reasoning .traj-head { color: var(--accent, #6c8cff); }
+.traj-block.tool .traj-head { color: var(--green, #3dd68c); }
+.traj-block.text .traj-head { color: var(--muted); }
+.traj-body { color: var(--text); line-height: 1.5; }
 
 /* —— Agent 待办清单 · 输入框上方折叠卡片 —— */
 .todo-card { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); overflow: hidden; }

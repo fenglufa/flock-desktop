@@ -1112,6 +1112,33 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // conversations/:id/subagents/:subagentId/trajectory —— 读取某子 Agent 会话的轨迹（思考/文本/工具调用）。
+  if (rest.length === 5 && rest[0] === 'conversations' && rest[2] === 'subagents' && rest[4] === 'trajectory') {
+    const id = rest[1]
+    const subagentId = rest[3]
+    const conv = store.getConversation(id)
+    if (!conv) {
+      writeJson(res, 404, { ok: false, error: { code: 'not-found', conversationId: id } })
+      return
+    }
+    if (method !== 'GET') {
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    const rt = ctx.get('flockRuntime')
+    if (!rt || typeof rt.subagentTrajectory !== 'function') {
+      writeJson(res, 503, { ok: false, error: { code: 'no-runtime' } })
+      return
+    }
+    try {
+      const trajectory = await rt.subagentTrajectory(id, subagentId)
+      writeJson(res, 200, { ok: true, conversationId: id, subagentId, trajectory })
+    } catch (e) {
+      writeJson(res, 502, { ok: false, error: { code: 'runtime-error', message: String(e) } })
+    }
+    return
+  }
+
   if (rest.length === 3 && rest[0] === 'conversations' && rest[2] === 'messages') {
     const id = rest[1]
     const conv = store.getConversation(id)

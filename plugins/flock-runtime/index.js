@@ -802,6 +802,66 @@ export function apply(ctx) {
     }
   }
 
+  /** 读取某子 Agent 会话的事件轨迹（思考/文本/工具调用），供前端展开子任务。
+   *  数据源：sessionPersistence.inspect(subagentSessionId)，返回解码后的逻辑事件
+   *  （含 assistant/message 的 content blocks——reasoning/text/tool-call——与 tool/call、tool/result）。
+   *  播放方式：按 time 升序，把每条 open 的轨迹片段按序平铺为数组。
+   */
+  async function subagentTrajectory(conversationId, subagentId) {
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv || !subagentId) return []
+    const persistence = ctx.get('sessionPersistence')
+    if (!persistence || typeof persistence.inspect !== 'function') return []
+    let inspection
+    try {
+      inspection = await persistence.inspect(subagentId)
+    } catch (e) {
+      ctx.logger?.warn?.(`[flock-runtime] subagent inspect failed (${subagentId}): ${String(e?.message ?? e)}`)
+      return []
+    }
+    if (!inspection || !Array.isArray(inspection.events)) return []
+
+    const out = []
+    // 工具调用补充：callId → 工具名（从 assistant/message 的 tool-call block 也能拿到，这里兜底）。
+    const toolNameByCall = new Map()
+    for (const ev of inspection.events) {
+      if (!ev || typeof ev.type !== 'string' || !ev.data) continue
+      if (ev.type === 'assistant/message') {
+        const blocks = ev.data?.message?.content
+        if (!Array.isArray(blocks)) continue
+        for (const b of blocks) {
+          if (!b) continue
+          if (b.type === 'tool-call') {
+            toolNameByCall.set(b.id, b.name)
+            out.push({
+              kind: 'tool',
+              type: 'tool-call',
+              name: b.name,
+              arguments: b.arguments,
+              time: ev.time ?? ev.seq,
+            })
+          } else if (b.type === 'reasoning' && String(b.text ?? '').trim()) {
+            out.push({ kind: 'reasoning', text: b.text, time: ev.time ?? ev.seq })
+          } else if (b.type === 'text' && String(b.text ?? '').trim()) {
+            out.push({ kind: 'text', text: b.text, time: ev.time ?? ev.seq })
+          }
+        }
+      } else if (ev.type === 'tool/result') {
+        out.push({
+          kind: 'tool',
+          type: 'tool-result',
+          callId: ev.data?.callId,
+          name: toolNameByCall.get(ev.data?.callId) ?? ev.data?.name ?? 'tool',
+          error: !!ev.data?.error,
+          time: ev.time ?? ev.seq,
+        })
+      }
+    }
+    // 按时间升序排列（time 可能为空，用 seq/索引兜底）。
+    out.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
+    return out
+  }
+
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
   function defaultConfig() {
     return {
@@ -887,6 +947,7 @@ export function apply(ctx) {
     listCommands,
     listSkills,
     listSubagents,
+    subagentTrajectory,
     listPendingApprovals,
     resolveApproval,
     listPendingQuestions,

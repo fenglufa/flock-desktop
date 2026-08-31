@@ -309,6 +309,25 @@ export function fetchSubagents(
   return json(`/flock/v1/conversations/${conversationId}/subagents`);
 }
 
+/** 子 Agent 会话轨迹块：思考 / 文本输出 / 工具调用（含工具结果）。 */
+export type SubagentTrajectory = {
+  kind: "reasoning" | "text" | "tool";
+  type: string;
+  text?: string;
+  name?: string;
+  arguments?: string;
+  callId?: string;
+  error?: boolean;
+  time?: number;
+};
+
+export function fetchSubagentTrajectory(
+  conversationId: string,
+  subagentId: string,
+): Promise<{ ok: boolean; conversationId: string; subagentId: string; trajectory: SubagentTrajectory[] }> {
+  return json(`/flock/v1/conversations/${conversationId}/subagents/${subagentId}/trajectory`);
+}
+
 export interface PendingApproval {
   id: string;
   toolName: string;
