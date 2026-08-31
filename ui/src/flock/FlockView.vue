@@ -1165,17 +1165,25 @@ async function sendInboxText(content: string, displayContent?: string) {
     // 不显示“发送失败”（保留已回复内容）；仅其它真实异常才提示。
     const isAbort = (e instanceof DOMException && e.name === "AbortError")
       || (e instanceof Error && /aborted/i.test(e.message));
+    // 网络/连接层错误（Load failed / Failed to fetch / timeout）：子 Agent 后台运行时
+    // 连接可能被浏览器断开，但后端会话仍在继续（SSE 已加心跳保活）。这类不显示“发送失败”
+    // 红字，结束流式态即可；数据会落库，重新打开会话可见全量。
+    const msg = e instanceof Error ? e.message : String(e)
+    const isNetwork = /load failed|failed to fetch|networkerror|network error|the request timed out|timeout/i.test(msg)
     const stopped = activeStreamConv.value === null || activeStreamConv.value !== sendConvId;
-    if (!isAbort && !stopped) {
+    if (!isAbort && !isNetwork && !stopped) {
       // 真实失败仍要可见（写入“发起本次发送的会话”，不污染当前切走的会话）。
       (msgsByConv[sendConvId ?? ""] ??= []).push({
         id: `err-${Date.now()}`,
         conversationId: sendConvId ?? "",
         role: "assistant",
-        content: `⚠ 发送失败: ${e instanceof Error ? e.message : String(e)}`,
+        content: `⚠ 发送失败: ${msg}`,
         createdAt: Date.now(),
       });
       console.error("send failed:", e);
+    } else if (isNetwork && !stopped) {
+      // 连接中断但会话仍在后台：仅保留已流式内容并结束流式态，不写错误红字。
+      console.warn("stream connection lost, session continues in background:", e);
     }
   } finally {
     // 清理本会话的流式状态；若 activeStreamConv 仍指向本会话（异常中止未清理）则复位，避免一直“运行中”。
