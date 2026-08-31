@@ -69,6 +69,22 @@ export function apply(ctx) {
   const activeRun = new Map()
   // conversationId → 可变模型选择 { current, assembled }（本插件自管，见下）
   const selectionByConv = new Map()
+  // conversationId → Map<childSessionId, turn>：子 Agent 派生时记录其所属 turn，供前端内联子任务。
+  const subagentTurnByConv = new Map()
+  // 尚未关联 childId 的 subagent 委派（tool/call(subagent) 时入队，subagent/start 时按序消费）。
+  const pendingSubagentSpawns = []
+
+  // subagent/start 携带子会话 id（info.id == listChildren 的 child.id），把它绑定到最近一次 subagent 委派的 turn。
+  ctx.on('subagent/start', (info) => {
+    try {
+      if (!info || typeof info.id !== 'string') return
+      const spawn = pendingSubagentSpawns.shift()
+      if (!spawn) return
+      let byChild = subagentTurnByConv.get(spawn.convId)
+      if (!byChild) { byChild = new Map(); subagentTurnByConv.set(spawn.convId, byChild) }
+      byChild.set(info.id, spawn.turn)
+    } catch (_) {}
+  })
 
   /** 默认模型选择（对齐 flock profile 的 agent-default-model，可用 env 覆盖）。 */
   function defaultSelection() {
@@ -246,12 +262,13 @@ export function apply(ctx) {
       if (event.type === 'assistant/message') {
         const am = event.data?.message
         const content = am ? textOf(am.content) : ''
+        const turn = event.data?.turn
         if (content) {
-          ctx.flockStore.addMessage(conversationId, { role: 'assistant', content })
+          ctx.flockStore.addMessage(conversationId, { role: 'assistant', content, turn })
           // 把【完整消息】推给前端（对齐官方 trajectory：每条 assistant 消息以
           // assistant/message 的完整块为权威）。这样同一 turn 内子 Agent 派发后的多段
           // assistant 输出能逐条显示，而不是只依赖 text-delta 累积/丢失。
-          run?.message?.(content)
+          run?.message?.(content, turn)
           if (run) {
             run.buf = '' // 以完整消息为准
             run.committed = true // 标记已落库，turn/end 不再兜底补落
@@ -263,7 +280,12 @@ export function apply(ctx) {
       // —— 过程事件透传：把 Agent 的“干活”步骤（工具调用/上下文注入/步骤边界）推给调用方，
       //    供前端实时渲染步骤条（bash · read · think · 上下文注入…），等待期间也能直观看到进展。——
       if (event.type === 'tool/call') {
-        run?.meta?.({ type: 'tool/call', name: event.data?.name, callId: event.data?.callId, step: event.data?.step, status: 'running' })
+        // 识别 subagent 委派工具（subagent / subagent_fork 等）：入队，等 subagent/start 用它关联 child→turn。
+        const toolName = event.data?.name
+        if (typeof toolName === 'string' && (toolName === 'subagent' || toolName.startsWith('subagent_'))) {
+          pendingSubagentSpawns.push({ convId: conversationId, turn: event.data?.turn })
+        }
+        run?.meta?.({ type: 'tool/call', name: toolName, callId: event.data?.callId, step: event.data?.step, status: 'running' })
         return
       }
       if (event.type === 'tool/result') {
@@ -803,6 +825,7 @@ export function apply(ctx) {
     }
     const subagents = ctx.get('subagents')
     if (!subagents || typeof subagents.listChildren !== 'function') return []
+    const subagentTurnByChild = subagentTurnByConv.get(conversationId)
     try {
       const list = await subagents.listChildren(sessionId)
       return (Array.isArray(list) ? list : [])
@@ -814,6 +837,8 @@ export function apply(ctx) {
           mode: s.mode ?? 'one-shot',
           activity: s.activity ?? 'inactive',
           hasChildren: !!s.hasChildren,
+          // 子任务所属 turn（派生时记录），供前端内联到对应那一次对话；未知则不设，前端归到末尾。
+          turn: subagentTurnByChild?.get(s.id),
         }))
     } catch (e) {
       ctx.logger?.warn?.(`[flock-runtime] listSubagents failed: ${String(e?.message ?? e)}`)

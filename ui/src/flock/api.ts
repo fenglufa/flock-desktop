@@ -25,6 +25,7 @@ export interface FlockMessage {
   role: "user" | "assistant" | "system" | "agent";
   content: string;
   createdAt: number;
+  turn?: number;
 }
 
 /** 过程步骤事件（Agent“干活”），供前端步骤条渲染。 */
@@ -45,7 +46,7 @@ export type StreamEvent =
   | { type: "message_start"; conversationId: string; userMessageId: string }
   | { type: "delta"; conversationId: string; text: string }
   | { type: "proc"; conversationId: string; proc: ProcEvent }
-  | { type: "assistant_message"; conversationId: string; text: string }
+  | { type: "assistant_message"; conversationId: string; text: string; turn?: number }
   | { type: "message_end"; conversationId: string }
   | { type: "run_status"; conversationId: string; status: "idle" | "running" | "error" }
   | { type: "error"; message: string; conversationId?: string };
@@ -301,6 +302,8 @@ export interface SubagentInfo {
   mode: "one-shot" | "continuable";
   activity: "running" | "inactive";
   hasChildren: boolean;
+  /** 派生该子任务的父会话 turn（供前端内联到对应那一次对话）；未知则不设。 */
+  turn?: number;
 }
 
 export function fetchSubagents(

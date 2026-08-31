@@ -44,15 +44,19 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       conversation_id TEXT NOT NULL REFERENCES conversations(id),
       role            TEXT NOT NULL,                 -- user | assistant | system | agent | genui
       content         TEXT NOT NULL DEFAULT '',
-      created_at      INTEGER NOT NULL
+      created_at      INTEGER NOT NULL,
+      turn            INTEGER                        -- 该消息所属 DSH turn（供前端把子任务内联到对应那一次对话）
     );
   `)
-  // 幂等迁移：老库补 preset_id / workspace 列（已存在则忽略）。
+  // 幂等迁移：老库补 preset_id / workspace / turn 列（已存在则忽略）。
   try {
     db.exec('ALTER TABLE conversations ADD COLUMN preset_id TEXT')
   } catch { /* 列已存在 */ }
   try {
     db.exec('ALTER TABLE conversations ADD COLUMN workspace TEXT')
+  } catch { /* 列已存在 */ }
+  try {
+    db.exec('ALTER TABLE messages ADD COLUMN turn INTEGER')
   } catch { /* 列已存在 */ }
   try {
     db.exec('ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
@@ -111,12 +115,12 @@ export function openFlockDb(dbPath = defaultDbPath()) {
     },
 
     /** 追加一条消息，并触摸会话 updated_at。返回新消息。 */
-    addMessage(conversationId, { role, content }) {
+    addMessage(conversationId, { role, content, turn }) {
       const id = randomUUID()
       const t = now()
       db.prepare(
-        'INSERT INTO messages (id, conversation_id, role, content, created_at) VALUES (?,?,?,?,?)',
-      ).run(id, conversationId, role, content ?? '', t)
+        'INSERT INTO messages (id, conversation_id, role, content, created_at, turn) VALUES (?,?,?,?,?,?)',
+      ).run(id, conversationId, role, content ?? '', t, turn ?? null)
       db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?').run(t, conversationId)
       return this.getMessage(id)
     },
@@ -184,5 +188,6 @@ function normalizeMessage(row) {
     role: row.role,
     content: row.content ?? '',
     createdAt: row.created_at,
+    turn: row.turn ?? undefined,
   }
 }
