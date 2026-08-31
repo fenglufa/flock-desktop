@@ -2206,7 +2206,7 @@ watch(
 .todo-caret { color: var(--muted); font-size: 11px; }
 .todo-list { border-top: 1px solid var(--border); padding: 6px 12px 8px; }
 .todo-item { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--text); font-size: 13px; }
-.todo-item .st { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; border-radius: 50%; font-size: 12px; line-height: 1; }
+.todo-item .st { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; border-radius: 50%; font-size: 12px; line-height: 1; position: static; border: 0; }
 .todo-item .st.done { color: #0f1115; background: var(--green); font-weight: 800; }
 .todo-item .st.run { color: transparent; }
 .todo-item .st.wait { color: var(--accent); }
