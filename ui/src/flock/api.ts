@@ -293,6 +293,21 @@ export function fetchSkills(): Promise<{ ok: boolean; skills: SkillInfo[] }> {
   return json("/flock/v1/catalog/skills");
 }
 
+/** 子 Agent（subagent）行：稳定 session id、durable label、mode（一次性/可续）、活动态、是否有后代。 */
+export interface SubagentInfo {
+  id: string;
+  label: string;
+  mode: "one-shot" | "continuable";
+  activity: "running" | "inactive";
+  hasChildren: boolean;
+}
+
+export function fetchSubagents(
+  conversationId: string,
+): Promise<{ ok: boolean; conversationId: string; subagents: SubagentInfo[] }> {
+  return json(`/flock/v1/conversations/${conversationId}/subagents`);
+}
+
 export interface PendingApproval {
   id: string;
   toolName: string;

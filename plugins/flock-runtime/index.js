@@ -735,6 +735,43 @@ export function apply(ctx) {
     return [...entries.values()]
   }
 
+  /** 列出某会话派生的子 Agent（subagent），供前端“子任务”区块展示。
+   *  对齐官方 dsh-subagent 的 `listChildren(parentSessionId)`：返回每个 child 的
+   *  稳定 session id、durable label、mode（one-shot|continuable）、活动态（running|inactive）、
+   *  是否还有后代。运行中的 child 还在创建窗口（descriptor 未落）时官方会省略该候选；
+   *  这里同样接受这种省略，无子任务时返回空数组，前端无感。
+   */
+  async function listSubagents(conversationId) {
+    const conv = ctx.flockStore.getConversation(conversationId)
+    if (!conv) return []
+    let sessionId = conv.dshSessionId
+    // 无 dshSessionId 时尝试 ensureSession 取最新 session（前提是已在进程内）。
+    if (!sessionId) {
+      try {
+        const { sessionId: sid } = await ensureSession(conv)
+        sessionId = sid
+      } catch { return [] }
+    }
+    const subagents = ctx.get('subagents')
+    if (!subagents || typeof subagents.listChildren !== 'function') return []
+    try {
+      const list = await subagents.listChildren(sessionId)
+      return (Array.isArray(list) ? list : [])
+        // 只透传“子 agent 行”，diagnostic（corrupt/unavailable）跳过，前端无需展示故障行。
+        .filter((s) => s && s.kind === 'child')
+        .map((s) => ({
+          id: s.id,
+          label: s.label || s.id.slice(0, 8),
+          mode: s.mode ?? 'one-shot',
+          activity: s.activity ?? 'inactive',
+          hasChildren: !!s.hasChildren,
+        }))
+    } catch (e) {
+      ctx.logger?.warn?.(`[flock-runtime] listSubagents failed: ${String(e?.message ?? e)}`)
+      return []
+    }
+  }
+
   /** 新建会话默认配置：默认模型选择 + 默认权限 preset + 可选权限列表（供空态页展示）。 */
   function defaultConfig() {
     return {
@@ -819,6 +856,7 @@ export function apply(ctx) {
     listDirectory,
     listCommands,
     listSkills,
+    listSubagents,
     listPendingApprovals,
     resolveApproval,
     listPendingQuestions,
