@@ -24,6 +24,8 @@ import {
   fetchCommands,
   fetchSkills,
   type SkillInfo,
+  fetchSubagents,
+  type SubagentInfo,
   fetchDir,
   uploadAttachment,
   fetchPendingApprovals,
@@ -117,6 +119,17 @@ interface ProcChip {
   note?: string;
 }
 const procSteps = ref<ProcChip[]>([]);
+// —— 子 Agent（subagent）：父会话派生的子任务列表，供“子任务”区块展示 ——
+const subagents = ref<SubagentInfo[]>([]);
+async function refreshSubagents() {
+  if (!activeConvId.value) return;
+  try {
+    const r = await fetchSubagents(activeConvId.value);
+    subagents.value = r.ok ? r.subagents : [];
+  } catch {
+    /* 拉取子任务失败不影响主流程，保持现状 */
+  }
+}
 function labelOfTool(name?: string) {
   const n = (name || '').split(/[\\/]/).filter(Boolean).pop() || name || '工具';
   return n.replace(/[_-]+/g, ' ').trim();
@@ -928,14 +941,21 @@ async function openConv(conv: Conversation) {
   activeConvId.value = conv.id;
   sessionTitle.value = conv.title || "新会话";
   void loadConvMeta(conv.id);
-  // 已缓存的历史直接展示，否则拉取并存到按会话的 msgs 表。
-  if (!msgsByConv[conv.id]) {
+  // 打开会话时刷新“子任务”区块（已有历史会话可能已派生子 Agent）。
+  void refreshSubagents();
+  // 从后端拉全量消息，覆盖本地缓存：修复“派生子 Agent 后多轮 assistant 消息
+  // 只在实时流里显示首条，切回/重开会话又因缓存已存在而不再刷新”的问题。
+  // 该会话正在流式时跳过覆盖（避免冲掉正在累积的实时增量），非流式时总是拉全量。
+  if (activeStreamConv.value !== conv.id) {
     try {
       const r = await listMessages(conv.id);
       msgsByConv[conv.id] = r.messages;
     } catch (e) {
       console.error("load messages failed:", e);
     }
+  } else if (!msgsByConv[conv.id]) {
+    // 会话正在流式且尚无缓存：仍然给个空数组兜底，避免渲染时读到 undefined。
+    msgsByConv[conv.id] = [];
   }
 }
 
@@ -1070,6 +1090,7 @@ async function sendInboxText(content: string, displayContent?: string) {
     streamTextByConv[conv.id] = "";
     todoList.value = [];
     procSteps.value = [];
+    subagents.value = [];
     const lastConv = conv;
     sendConvId = lastConv.id;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
@@ -1095,6 +1116,8 @@ async function sendInboxText(content: string, displayContent?: string) {
         if (activeStreamConv.value === lastConv.id) activeStreamConv.value = null;
         // 后端已落库；刷新一次以保证列表/历史一致。
         void refreshConversations();
+        // 一轮结束可能派生了子 Agent，刷新“子任务”区块。
+        void refreshSubagents();
       } else if (ev.type === "error") {
         (msgsByConv[lastConv.id] ??= []).push({ id: `err-${Date.now()}`, conversationId: lastConv.id, role: "assistant", content: `⚠ ${ev.message}`, createdAt: Date.now() });
         if (activeStreamConv.value === lastConv.id) activeStreamConv.value = null;
@@ -1591,6 +1614,25 @@ watch(
                 <span v-if="p.note" class="pc-note">{{ p.note }}</span>
               </div>
             </div>
+            <!-- 子任务（subagent）：父会话派生的子 Agent，可展开查看每个子任务的状态 -->
+            <div v-if="subagents.length" class="subagent-card">
+              <div class="subagent-head">
+                <span class="subagent-title">子任务</span>
+                <span class="subagent-count">{{ subagents.length }}</span>
+              </div>
+              <div
+                v-for="s in subagents"
+                :key="s.id"
+                class="subagent-row"
+              >
+                <span class="sa-st" :class="s.activity === 'running' ? 'run' : 'idle'">
+                  <span v-if="s.activity === 'running'" class="pc-spin"></span>
+                  <span v-else>·</span>
+                </span>
+                <span class="sa-label">{{ s.label }}</span>
+                <span class="sa-mode">{{ s.mode === 'continuable' ? '可续' : '一次性' }}</span>
+              </div>
+            </div>
           </template>
           <!-- 其它视图：静态 mock -->
           <div v-else v-html="current.messages"></div>
@@ -2024,6 +2066,45 @@ watch(
 @media (prefers-reduced-motion: reduce) {
   .proc-chip .pc-spin { animation: none; }
 }
+
+/* —— 子任务（subagent）区块：父会话派生的子 Agent 一览 —— */
+.subagent-card {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  margin-left: 44px; /* 与消息内容对齐 */
+}
+.subagent-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.subagent-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.subagent-count {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--ctrl-bg, rgba(255,255,255,.05));
+  border: 1px solid var(--ctrl-border, rgba(255,255,255,.08));
+  border-radius: 5px;
+  padding: 0 6px;
+}
+.subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+.subagent-row + .subagent-row { border-top: 1px solid var(--border); }
+.sa-st { display: inline-flex; width: 14px; justify-content: center; }
+.sa-st.run { color: var(--green, #3dd68c); }
+.sa-st.idle { color: var(--muted); }
+.sa-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-mode { font-size: 10px; color: var(--muted); }
 
 /* —— Agent 待办清单 · 输入框上方折叠卡片 —— */
 .todo-card { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); overflow: hidden; }
