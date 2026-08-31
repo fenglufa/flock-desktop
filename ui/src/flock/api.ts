@@ -33,6 +33,11 @@ export type ProcEvent =
   | { type: "tool/result"; callId?: string; step?: number; status: "done"; ok?: boolean }
   | { type: "step/start"; step?: number; turn?: number }
   | { type: "request/context"; step?: number; hasContent?: boolean; bytes?: number }
+  | { type: "command/run"; commandId?: string; name?: string; status: "running" }
+  | { type: "command/done"; commandId?: string; status: "done"; ok?: boolean }
+  | { type: "compaction/start"; compactionId?: string; turn?: number; status: "running" }
+  | { type: "compaction/end"; compactionId?: string; status: "done"; error?: boolean }
+  | { type: "llm/retry"; retry?: number; delayMs?: number }
   | { type: "todo/write"; todos?: { content: string; status: string }[] };
 
 /** SSE 事件帧（后端 /flock/v1 SSE 契约）。 */

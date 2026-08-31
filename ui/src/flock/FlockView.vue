@@ -107,10 +107,48 @@ const todoCounts = computed(() => {
   return c;
 });
 // Agent 回复时在头像/名下方显示的“正在思考中…”状态；仅流式回复那一条展示。
-function applyProc(p: { type: string; todos?: { content: string; status: string }[] }) {
+// —— Agent 活动步骤（过程步骤条）：把 DSH 的过程事件（工具/命令/压缩/重试）渲染为一条条小结 ——
+//    每条 chip 形如 { id, icon, label, status: 'running'|'done'|'fail'|'info', note? }。
+interface ProcChip {
+  id: string;
+  icon: string;
+  label: string;
+  status: 'running' | 'done' | 'fail' | 'info';
+  note?: string;
+}
+const procSteps = ref<ProcChip[]>([]);
+function labelOfTool(name?: string) {
+  const n = (name || '').split(/[\\/]/).filter(Boolean).pop() || name || '工具';
+  return n.replace(/[_-]+/g, ' ').trim();
+}
+function applyProc(p: { type: string; todos?: { content: string; status: string }[]; [k: string]: unknown }) {
   if (p.type === "todo/write" && Array.isArray(p.todos)) {
     todoList.value = p.todos.slice(0, 40);
     todoExpanded.value = false; // 每轮新 todo 快照默认折叠展示
+    return;
+  }
+  const put = (chip: ProcChip) => {
+    const i = procSteps.value.findIndex((x) => x.id === chip.id);
+    if (i >= 0) procSteps.value[i] = chip;
+    else procSteps.value.push(chip);
+  };
+  if (p.type === "tool/call") {
+    put({ id: `tool:${p.callId}`, icon: '⚙', label: labelOfTool(p.name as string), status: 'running' });
+  } else if (p.type === "tool/result") {
+    // tool/result 不带 name，复用同 callId 的 running chip 的 label，避免完成态丢失工具名。
+    const prev = procSteps.value.find((x) => x.id === `tool:${p.callId}`);
+    put({ id: `tool:${p.callId}`, icon: '⚙', label: prev?.label ?? labelOfTool(p.name as string), status: p.ok === false ? 'fail' : 'done' });
+  } else if (p.type === "command/run") {
+    put({ id: `cmd:${p.commandId}`, icon: '⌘', label: `/${(p.name as string) || ''}`, status: 'running' });
+  } else if (p.type === "command/done") {
+    put({ id: `cmd:${p.commandId}`, icon: '⌘', label: `/${(p.name as string) || ''}`, status: p.ok === false ? 'fail' : 'done' });
+  } else if (p.type === "compaction/start") {
+    put({ id: `cmp:${p.compactionId}`, icon: '⟳', label: '正在压缩上下文…', status: 'running' });
+  } else if (p.type === "compaction/end") {
+    put({ id: `cmp:${p.compactionId}`, icon: '⟳', label: '上下文已压缩', status: p.error ? 'fail' : 'done' });
+  } else if (p.type === "llm/retry") {
+    // 重试可能连发多次：用固定 id，仅更新“第 N 次”计数与退避，避免步骤条堆积多条重试 chip。
+    put({ id: 'retry', icon: '↻', label: `重试中（第 ${p.retry ?? 1} 次）`, status: 'info', note: typeof p.delayMs === 'number' && p.delayMs > 0 ? `${Math.round(p.delayMs / 1000)}s 后重试` : undefined });
   }
 }
 
@@ -368,22 +406,19 @@ async function ensureConversationReady() {
   return conv.id;
 }
 
-async function openCommandMenu(filter: string) {
-  await ensureConversationReady();
-  if (!activeConvId.value) return;
-  // 命令集小，首次拉取后缓存
+/** 确保命令/技能清单已加载（缓存）。返回 { items, skills }，供菜单与自动提交共用。 */
+async function ensureCommandCatalog(): Promise<{ items: FlockCommand[]; skills: SkillInfo[] }> {
   let items: FlockCommand[] = commandItems.value;
   if (!items.length) {
     try {
-      const r = await fetchCommands(activeConvId.value);
+      const r = await fetchCommands(activeConvId.value ?? "");
       items = r.commands;
       commandItems.value = items;
     } catch (e) {
       console.error("fetch commands failed:", e);
-      return;
+      items = [];
     }
   }
-  // 技能：同一弹层列出；首次拉取后缓存
   let skills: SkillInfo[] = skillItems.value;
   if (!skills.length) {
     try {
@@ -395,6 +430,13 @@ async function openCommandMenu(filter: string) {
       skills = [];
     }
   }
+  return { items, skills };
+}
+
+async function openCommandMenu(filter: string) {
+  await ensureConversationReady();
+  if (!activeConvId.value) return;
+  const { items, skills } = await ensureCommandCatalog();
   const kw = filter.slice(1).toLowerCase().trim();
   commandFiltered.value = items.filter((c) => !kw || c.name.toLowerCase().includes(kw));
   skillFiltered.value = skills.filter((c) => !kw || c.name.toLowerCase().includes(kw));
@@ -597,10 +639,51 @@ function setActiveInput(v: string) {
   else composerInput.value = v;
 }
 
-/** 检测当前输入是否以 @ 或 / 开头，打开对应菜单。 */
+/** 提交一个调用引用 token（/命令 或 /技能），并使输入框内联渲染为蓝色 token（等价于点击弹窗选项）。 */
+function commitRefToken(r: { kind: string; label: string }) {
+  // 幂等：同样的 kind+label 已存在则不重复 push（自动提交可能在多次空格后重复触发）。
+  if (!refChips.value.some((x) => x.kind === r.kind && x.label === r.label)) {
+    refChips.value.push(r);
+  }
+  commandOpen.value = false;
+  atOpen.value = false;
+  rebuildComposerHtml();
+  rebuildHomeHtml();
+}
+
+/**
+ * 当输入以「/命令名 + 空格」收尾，且 `/xxx` 精确命中某条已知命令/技能时，自动提交为调用 token。
+ * 解决：用户直接输入 /plan + 空格时无法“变成指令”（需点击菜单选项）；此函数让它等价于点击选项。
+ * 仅在**精确命中（大小写不敏感）**时提交，避免 /pl 这类部分匹配误提交。
+ */
+async function commitCommandOnSpace(t: string): Promise<boolean> {
+  const token = t.trimEnd().split(/\s+/)[0] || "";
+  const name = token.replace(/^\//, "").toLowerCase();
+  if (!name) return false;
+  // 与 openCommandMenu 一致：先确保有会话可依附（空态首页首次输入 / 时），再加载清单精确匹配。
+  // 避免快输入 /plan+空格时列表还没拉到（或还没有会话）而误判未命中。
+  await ensureConversationReady();
+  await ensureCommandCatalog();
+  const cmd = commandItems.value.find((c) => c.name.toLowerCase() === name);
+  if (cmd) {
+    commitRefToken({ kind: "command", label: `/${cmd.name}` });
+    return true;
+  }
+  const sk = skillItems.value.find((s) => (s.name || s.id).toLowerCase() === name);
+  if (sk) {
+    commitRefToken({ kind: "skill", label: `/${sk.name || sk.id}` });
+    return true;
+  }
+  return false;
+}
 function detectInput(t: string) {
   if (t.startsWith("/")) {
     atOpen.value = false;
+    // 输入「/命令名 + 空格」且精确命中（异步等清单）→ 自动提交为指令 token（不再要求点击菜单选项）。
+    if (/\s$/.test(t)) {
+      void commitCommandOnSpace(t).then((hit) => { if (!hit) openCommandMenu(t); })
+      return
+    }
     void openCommandMenu(t);
   } else if (t.startsWith("@")) {
     commandOpen.value = false;
@@ -986,6 +1069,7 @@ async function sendInboxText(content: string, displayContent?: string) {
     activeStreamConv.value = conv.id;
     streamTextByConv[conv.id] = "";
     todoList.value = [];
+    procSteps.value = [];
     const lastConv = conv;
     sendConvId = lastConv.id;
     await sendMessageStreaming(lastConv.id, content, (ev) => {
@@ -1496,6 +1580,17 @@ watch(
                 <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
               </div>
             </div>
+            <!-- Agent 过程步骤条：工具/命令/压缩/重试等“干活”小结，等待期也能看到进展 -->
+            <div v-if="procSteps.length" class="proc-steps">
+              <div v-for="p in procSteps" :key="p.id" class="proc-chip" :class="p.status">
+                <span class="pc-ic">{{ p.icon }}</span>
+                <span class="pc-label">{{ p.label }}</span>
+                <span v-if="p.status === 'running'" class="pc-spin"></span>
+                <span v-else-if="p.status === 'done'" class="pc-ok">✓</span>
+                <span v-else-if="p.status === 'fail'" class="pc-err">✕</span>
+                <span v-if="p.note" class="pc-note">{{ p.note }}</span>
+              </div>
+            </div>
           </template>
           <!-- 其它视图：静态 mock -->
           <div v-else v-html="current.messages"></div>
@@ -1889,6 +1984,46 @@ watch(
 .thinking .dot:nth-child(2) { animation-delay: .2s; }
 .thinking .dot:nth-child(3) { animation-delay: .4s; }
 @keyframes thinkDot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+
+/* —— Agent 过程步骤条（proc chips：工具/命令/压缩/重试，等待期可见） —— */
+.proc-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+  padding-left: 44px; /* 与头像列对齐（.ma 宽度 + 间距） */
+}
+.proc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--ctrl-bg, rgba(255,255,255,.05));
+  border: 1px solid var(--ctrl-border, rgba(255,255,255,.08));
+  border-radius: 5px;
+  padding: 2px 8px;
+}
+.proc-chip .pc-ic { font-size: 11px; line-height: 1; }
+.proc-chip .pc-label { white-space: nowrap; }
+.proc-chip .pc-note { color: var(--amber, #f5b942); }
+.proc-chip .pc-spin {
+  width: 9px; height: 9px;
+  border: 2px solid rgba(108,140,255,.35);
+  border-top-color: var(--accent, #6c8cff);
+  border-radius: 50%;
+  display: inline-block;
+  animation: spin .8s linear infinite;
+}
+.proc-chip .pc-ok { color: var(--green, #3dd68c); }
+.proc-chip .pc-err { color: var(--rose, #f07190); }
+.proc-chip.running { color: var(--accent, #6c8cff); }
+.proc-chip.done { color: var(--muted); }
+.proc-chip.fail { color: var(--rose, #f07190); }
+.proc-chip.info { color: var(--amber, #f5b942); }
+@media (prefers-reduced-motion: reduce) {
+  .proc-chip .pc-spin { animation: none; }
+}
 
 /* —— Agent 待办清单 · 输入框上方折叠卡片 —— */
 .todo-card { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); overflow: hidden; }

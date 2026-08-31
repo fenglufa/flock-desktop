@@ -256,6 +256,30 @@ export function apply(ctx) {
         run?.meta?.({ type: 'todo/write', todos: (event.data?.todos) || [] })
         return
       }
+      // —— 命令执行：斜杠命令经 commands.execute 执行，生命周期打 `command/run`→`command/done`。
+      //    （admission misses——语法或未知命令——不记日志，此处不会收到。）——
+      if (event.type === 'command/run') {
+        run?.meta?.({ type: 'command/run', commandId: event.data?.commandId, name: event.data?.name, status: 'running' })
+        return
+      }
+      if (event.type === 'command/done') {
+        run?.meta?.({ type: 'command/done', commandId: event.data?.commandId, status: 'done', ok: event.data?.kind === 'success' })
+        return
+      }
+      // —— 上下文压缩：长对话时 DSH 压缩/摘要上下文，`compaction/start`→`compaction/end`（可能耗时数秒）。
+      if (event.type === 'compaction/start') {
+        run?.meta?.({ type: 'compaction/start', compactionId: event.data?.compactionId, turn: event.data?.turn, status: 'running' })
+        return
+      }
+      if (event.type === 'compaction/end') {
+        run?.meta?.({ type: 'compaction/end', compactionId: event.data?.compactionId, status: 'done', error: !!event.data?.error })
+        return
+      }
+      // —— LLM 请求失败/超时后的自动重试：`llm/retry` 携带重试次数与退避间隔。
+      if (event.type === 'llm/retry') {
+        run?.meta?.({ type: 'llm/retry', retry: event.data?.retry ?? 1, delayMs: event.data?.delayMs ?? 0 })
+        return
+      }
       if (event.type === 'assistant/error') {
         endError(conversationId, event.data?.error ?? new Error('assistant error'))
         return
@@ -507,6 +531,24 @@ export function apply(ctx) {
           const r = exec.result
           if (r && r.text) {
             sinks?.delta?.(typeof r.text === 'string' ? r.text : '')
+          }
+          // 命令执行没有 turn 包裹：DSH 只发 command/run → command/done，不发 turn/end。
+          // 因此这里必须主动结束 run（endOk 等价：落库兜底 + 关 SSE），否则前端一直卡在
+          // “正在思考中…/停止转圈”，且 SSE 长连接不结束 → 浏览器超时报 Load failed。
+          if (sinks) {
+            const run = activeRun.get(conversationId)
+            if (run && !run.committed) flushAssistant(conversationId)
+            if (run) {
+              activeRun.delete(conversationId)
+              run.end()
+            } else {
+              // 无 activeRun（命令直发）：至少把状态复位为 idle，结束调用方传入的 end 回调。
+              ctx.flockStore.setConversationStatus(conversationId, 'idle')
+              sinks.end?.()
+            }
+          } else {
+            // 非流式调用（send 直发，无 sinks）：复位会话状态即可。
+            ctx.flockStore.setConversationStatus(conversationId, 'idle')
           }
           return { accepted: true, sessionId: agent.id, command: true }
         }
