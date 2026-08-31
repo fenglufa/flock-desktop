@@ -1176,7 +1176,13 @@ async function handleV1(ctx, store, req, res) {
         })
         const sse = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
         sse({ type: 'message_start', conversationId: id, userMessageId: userMsg.id })
+        // SSE 心跳：子 Agent 后台运行时可长时间无数据，浏览器 fetch 空闲会超时断开
+        // （报 Load failed）。这里定期写一条 SSE 注释行保活；前端按 `data:` 解析会忽略它。
+        const heartbeat = setInterval(() => {
+          try { res.write(`: ping\n\n`) } catch { /* 连接已断 */ }
+        }, 15000)
         const done = (err) => {
+          clearInterval(heartbeat)
           if (err) {
             const fe = friendlyModelError(err)
             sse({ type: 'error', code: fe.code, message: fe.message, conversationId: id })
