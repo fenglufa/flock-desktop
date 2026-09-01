@@ -1128,6 +1128,101 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // 多 Agent 协作平台：看板（boards + board_tasks 第二期）
+  if (rest[0] === 'boards') {
+    if (rest.length === 1 && method === 'GET') {
+      writeJson(res, 200, { ok: true, boards: store.listBoards() })
+      return
+    }
+    if (rest.length === 1 && method === 'POST') {
+      const body = await readJsonBody(req)
+      const me = store.getMe()
+      const board = store.createBoard({
+        name: String(body.name ?? '').trim() || '新看板',
+        description: body.description ?? '',
+        ownerType: 'user',
+        ownerId: me?.id ?? 'local',
+      })
+      writeJson(res, 201, { ok: true, board })
+      return
+    }
+    if (rest.length === 2 && method === 'GET') {
+      const board = store.getBoard(rest[1])
+      if (!board) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      const tasks = store.listBoardTasks(rest[1])
+      writeJson(res, 200, { ok: true, board, tasks })
+      return
+    }
+    if (rest.length === 2 && method === 'PUT') {
+      const board = store.getBoard(rest[1])
+      if (!board) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      const body = await readJsonBody(req)
+      store.updateBoard(rest[1], { name: body.name ?? board.name, description: body.description ?? board.description })
+      writeJson(res, 200, { ok: true, board: store.getBoard(rest[1]) })
+      return
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      store.deleteBoard(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    // 任务：GET/POST /boards/:id/tasks
+    if (rest.length === 3 && rest[2] === 'tasks') {
+      const board = store.getBoard(rest[1])
+      if (!board) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      if (method === 'GET') {
+        writeJson(res, 200, { ok: true, boardId: rest[1], tasks: store.listBoardTasks(rest[1]) })
+        return
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        const task = store.createBoardTask({
+          boardId: rest[1],
+          title: String(body.title ?? '').trim() || '新任务',
+          description: body.description ?? '',
+          assigneeType: body.assigneeType ?? undefined,
+          assigneeId: body.assigneeId ?? undefined,
+          status: body.status ?? 'todo',
+          priority: body.priority ?? 'normal',
+          blockedBy: body.blockedBy ? JSON.stringify(body.blockedBy) : undefined,
+        })
+        writeJson(res, 201, { ok: true, task })
+        return
+      }
+      writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
+  // 多 Agent 协作平台：看板任务单条（PUT/DELETE /boards/tasks/:id）
+  if (rest[0] === 'tasks' && rest.length === 2) {
+    const task = store.getBoardTask(rest[1])
+    if (!task) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+    if (method === 'PUT') {
+      const body = await readJsonBody(req)
+      store.updateBoardTask(rest[1], {
+        title: body.title,
+        description: body.description,
+        assigneeType: body.assigneeType,
+        assigneeId: body.assigneeId,
+        status: body.status,
+        priority: body.priority,
+        blockedBy: body.blockedBy !== undefined ? JSON.stringify(body.blockedBy) : undefined,
+      })
+      writeJson(res, 200, { ok: true, task: store.getBoardTask(rest[1]) })
+      return
+    }
+    if (method === 'DELETE') {
+      store.deleteBoardTask(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
   // settings：设置功能（capabilities / general / general/*）。
   if (rest[0] === 'settings') {
     // 顶层兜底：任何未捕获 rejection 都转 500，绝不冒泡干掉 DSH 进程。

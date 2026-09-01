@@ -121,6 +121,30 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       created_at   INTEGER NOT NULL,
       updated_at   INTEGER NOT NULL
     );
+    -- 看板（第二期）：看板容器
+    CREATE TABLE IF NOT EXISTS boards (
+      id           TEXT PRIMARY KEY,
+      name         TEXT NOT NULL,
+      description  TEXT DEFAULT '',
+      owner_type   TEXT NOT NULL,
+      owner_id     TEXT NOT NULL,
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    );
+    -- 看板任务卡片
+    CREATE TABLE IF NOT EXISTS board_tasks (
+      id            TEXT PRIMARY KEY,
+      board_id      TEXT NOT NULL,
+      title         TEXT NOT NULL,
+      description   TEXT DEFAULT '',
+      assignee_type TEXT,
+      assignee_id   TEXT,
+      status        TEXT NOT NULL DEFAULT 'todo',
+      priority      TEXT DEFAULT 'normal',
+      blocked_by    TEXT DEFAULT '[]',
+      created_at    INTEGER NOT NULL,
+      updated_at    INTEGER NOT NULL
+    );
   `)
   // 幂等迁移：老库补 preset_id / workspace / turn 列（已存在则忽略）。
   try {
@@ -385,6 +409,70 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       return true
     },
 
+    // ===== 看板（boards）+ 看板任务（board_tasks）=====
+    listBoards() {
+      return db.prepare('SELECT * FROM boards ORDER BY created_at DESC').all().map(normalizeBoard)
+    },
+    getBoard(id) {
+      const row = db.prepare('SELECT * FROM boards WHERE id = ?').get(id)
+      return row ? normalizeBoard(row) : undefined
+    },
+    createBoard({ name, description, ownerType, ownerId }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO boards (id, name, description, owner_type, owner_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
+        .run(id, name, description ?? '', ownerType, ownerId, t, t)
+      return this.getBoard(id)
+    },
+    updateBoard(id, { name, description }) {
+      db.prepare('UPDATE boards SET name = ?, description = ?, updated_at = ? WHERE id = ?')
+        .run(name ?? null, description ?? null, now(), id)
+      return this.getBoard(id)
+    },
+    deleteBoard(id) {
+      db.prepare('DELETE FROM boards WHERE id = ?').run(id)
+      db.prepare('DELETE FROM board_tasks WHERE board_id = ?').run(id)
+      return true
+    },
+    // 看板任务
+    listBoardTasks(boardId) {
+      return db.prepare('SELECT * FROM board_tasks WHERE board_id = ? ORDER BY created_at ASC').all(boardId).map(normalizeBoardTask)
+    },
+    getBoardTask(id) {
+      const row = db.prepare('SELECT * FROM board_tasks WHERE id = ?').get(id)
+      return row ? normalizeBoardTask(row) : undefined
+    },
+    createBoardTask({ boardId, title, description, assigneeType, assigneeId, status, priority, blockedBy }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO board_tasks (id, board_id, title, description, assignee_type, assignee_id, status, priority, blocked_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, boardId, title, description ?? '', assigneeType ?? null, assigneeId ?? null, status ?? 'todo', priority ?? 'normal', blockedBy ?? '[]', t, t)
+      db.prepare('UPDATE boards SET updated_at = ? WHERE id = ?').run(t, boardId)
+      return this.getBoardTask(id)
+    },
+    updateBoardTask(id, { title, description, assigneeType, assigneeId, status, priority, blockedBy }) {
+      const sets = []
+      const vals = []
+      if (title !== undefined) { sets.push('title = ?'); vals.push(title) }
+      if (description !== undefined) { sets.push('description = ?'); vals.push(description) }
+      if (assigneeType !== undefined) { sets.push('assignee_type = ?'); vals.push(assigneeType) }
+      if (assigneeId !== undefined) { sets.push('assignee_id = ?'); vals.push(assigneeId) }
+      if (status !== undefined) { sets.push('status = ?'); vals.push(status) }
+      if (priority !== undefined) { sets.push('priority = ?'); vals.push(priority) }
+      if (blockedBy !== undefined) { sets.push('blocked_by = ?'); vals.push(blockedBy) }
+      if (sets.length) {
+        sets.push('updated_at = ?')
+        vals.push(now())
+        vals.push(id)
+        db.prepare(`UPDATE board_tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals)
+      }
+      return this.getBoardTask(id)
+    },
+    deleteBoardTask(id) {
+      db.prepare('DELETE FROM board_tasks WHERE id = ?').run(id)
+      return true
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
@@ -511,6 +599,34 @@ function normalizeKnowledgeDoc(row) {
     ownerType: row.owner_type ?? '',
     ownerId: row.owner_id ?? '',
     channelId: row.channel_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeBoard(row) {
+  return {
+    id: row.id,
+    name: row.name ?? '',
+    description: row.description ?? '',
+    ownerType: row.owner_type ?? '',
+    ownerId: row.owner_id ?? '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function normalizeBoardTask(row) {
+  return {
+    id: row.id,
+    boardId: row.board_id,
+    title: row.title ?? '',
+    description: row.description ?? '',
+    assigneeType: row.assignee_type ?? undefined,
+    assigneeId: row.assignee_id ?? undefined,
+    status: row.status ?? 'todo',
+    priority: row.priority ?? 'normal',
+    blockedBy: safeJsonArray(row.blocked_by),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

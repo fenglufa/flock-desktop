@@ -821,3 +821,64 @@ export function deleteKnowledgeDoc(id: string): Promise<{ ok: boolean; deleted: 
   return json(`/flock/v1/knowledge/${id}`, { method: "DELETE", body: JSON.stringify({}) });
 }
 
+// —— 多 Agent 协作平台：看板（/flock/v1/boards 第二期）——
+export interface BoardInfo {
+  id: string;
+  name: string;
+  description: string;
+  ownerType: string;
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export interface BoardTask {
+  id: string;
+  boardId: string;
+  title: string;
+  description: string;
+  assigneeType?: string;
+  assigneeId?: string;
+  status: "todo" | "doing" | "done";
+  priority: "normal" | "low" | "high" | "urgent";
+  blockedBy: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+export function fetchBoards(): Promise<{ ok: boolean; boards: BoardInfo[] }> {
+  return json("/flock/v1/boards");
+}
+export function createBoard(body: { name: string; description?: string }): Promise<{ ok: boolean; board: BoardInfo }> {
+  return json("/flock/v1/boards", { method: "POST", body: JSON.stringify(body) });
+}
+export function updateBoard(id: string, body: Partial<{ name: string; description: string }>): Promise<{ ok: boolean; board: BoardInfo }> {
+  return json(`/flock/v1/boards/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+export function deleteBoard(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/boards/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+export function fetchBoardDetail(id: string): Promise<{ ok: boolean; board: BoardInfo; tasks: BoardTask[] }> {
+  return json(`/flock/v1/boards/${id}`);
+}
+export function fetchBoardTasks(id: string): Promise<{ ok: boolean; boardId: string; tasks: BoardTask[] }> {
+  return json(`/flock/v1/boards/${id}/tasks`);
+}
+export function createBoardTask(body: {
+  boardId: string;
+  title: string;
+  description?: string;
+  assigneeType?: string;
+  assigneeId?: string;
+  status?: string;
+  priority?: string;
+}): Promise<{ ok: boolean; task: BoardTask }> {
+  return json(`/flock/v1/boards/${body.boardId}/tasks`, { method: "POST", body: JSON.stringify(body) });
+}
+export function updateBoardTask(id: string, body: Partial<{
+  title: string; description: string; assigneeType: string; assigneeId: string; status: string; priority: string;
+}>): Promise<{ ok: boolean; task: BoardTask }> {
+  return json(`/flock/v1/tasks/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+export function deleteBoardTask(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/tasks/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+

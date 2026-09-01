@@ -78,6 +78,15 @@ import {
   createKnowledgeDoc,
   updateKnowledgeDoc,
   deleteKnowledgeDoc,
+  type BoardInfo,
+  type BoardTask,
+  fetchBoards,
+  createBoard,
+  deleteBoard,
+  fetchBoardTasks,
+  createBoardTask,
+  updateBoardTask,
+  deleteBoardTask,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -520,6 +529,126 @@ async function removeActiveDoc() {
 /** 知识文档时间。 */
 function docTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// —— 多 Agent 协作平台：看板（boards + board_tasks 第二期）——
+const boards = ref<BoardInfo[]>([]);
+const activeBoardId = ref<string | null>(null);
+const boardTasks = ref<BoardTask[]>([]);
+const boardError = ref("");
+const boardTaskInput = ref("");
+/** 当前看板加载的完整 board 对象。 */
+const activeBoard = computed<BoardInfo | null>(() => {
+  if (!activeBoardId.value) return null;
+  return boards.value.find((b) => b.id === activeBoardId.value) ?? null;
+});
+/** 按 status 分组。 */
+const boardTasksByStatus = computed(() => {
+  const map: Record<string, BoardTask[]> = { todo: [], doing: [], done: [] };
+  for (const t of boardTasks.value) {
+    const s = t.status === "doing" || t.status === "done" ? t.status : "todo";
+    map[s].push(t);
+  }
+  return map;
+});
+
+async function refreshBoards() {
+  try {
+    const r = await fetchBoards();
+    boards.value = r.ok ? r.boards : [];
+    boardError.value = "";
+    if (activeBoardId.value && !boards.value.some((b) => b.id === activeBoardId.value)) {
+      activeBoardId.value = null;
+      boardTasks.value = [];
+    }
+  } catch (e) {
+    boardError.value = `读取看板列表失败：${String(e)}`;
+  }
+}
+
+async function openBoard(id: string) {
+  activeBoardId.value = id;
+  boardTasks.value = [];
+  boardError.value = "";
+  try {
+    const r = await fetchBoardTasks(id);
+    if (r.ok) boardTasks.value = r.tasks;
+  } catch (e) {
+    boardError.value = `打开看板失败：${String(e)}`;
+  }
+}
+
+function startBoardCreate() {
+  const name = prompt("新看板名称：");
+  if (!name || !name.trim()) return;
+  void (async () => {
+    try {
+      const r = await createBoard({ name: name.trim() });
+      if (r.ok) {
+        await refreshBoards();
+        void openBoard(r.board.id);
+      }
+    } catch (e) {
+      boardError.value = `创建看板失败：${String(e)}`;
+    }
+  })();
+}
+
+async function removeActiveBoard() {
+  const b = activeBoard.value;
+  if (!b) return;
+  if (!confirm(`删除看板「${b.name}」？所有任务也会被删除。`)) return;
+  try {
+    await deleteBoard(b.id);
+    activeBoardId.value = null;
+    boardTasks.value = [];
+    await refreshBoards();
+  } catch (e) {
+    boardError.value = `删除看板失败：${String(e)}`;
+  }
+}
+
+async function addBoardTask() {
+  const raw = boardTaskInput.value.trim();
+  if (!raw || !activeBoardId.value) return;
+  boardTaskInput.value = "";
+  try {
+    const r = await createBoardTask({ boardId: activeBoardId.value, title: raw });
+    if (r.ok) boardTasks.value = [...boardTasks.value, r.task];
+  } catch (e) {
+    boardError.value = `添加任务失败：${String(e)}`;
+  }
+}
+
+async function moveTask(task: BoardTask, newStatus: "todo" | "doing" | "done") {
+  try {
+    const r = await updateBoardTask(task.id, { status: newStatus });
+    if (r.ok) {
+      boardTasks.value = boardTasks.value.map((t) => (t.id === task.id ? r.task : t));
+    }
+  } catch (e) {
+    boardError.value = `移动任务失败：${String(e)}`;
+  }
+}
+
+async function removeBoardTask(task: BoardTask) {
+  if (!confirm(`删除任务「${task.title}」？`)) return;
+  try {
+    await deleteBoardTask(task.id);
+    boardTasks.value = boardTasks.value.filter((t) => t.id !== task.id);
+  } catch (e) {
+    boardError.value = `删除任务失败：${String(e)}`;
+  }
+}
+
+/** 任务指派者显示名。 */
+function taskAssigneeLabel(task: BoardTask): string {
+  if (!task.assigneeId) return "";
+  if (task.assigneeType === "agent") {
+    const a = agents.value.find((x) => x.id === task.assigneeId);
+    return a?.name || task.assigneeId.slice(0, 8);
+  }
+  return task.assigneeId.slice(0, 8);
 }
 
 // —— 多 Agent 协作平台：频道（一级容器，可含多个 Agent 成员，@定向/广播派发）——
@@ -1493,6 +1622,17 @@ const current = computed(() => {
     }));
     return { ...v, list };
   }
+  if (mode.value === "boards") {
+    // boards 列表用后端真实看板（覆盖静态 mock）。
+    const list: ListItem[] = boards.value.map((b) => ({
+      kind: "channel",
+      title: b.name,
+      sub: b.description || "看板",
+      time: b.updatedAt ? new Date(b.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      active: b.id === activeBoardId.value,
+    }));
+    return { ...v, list };
+  }
   if (mode.value !== "inbox") return v;
   // inbox 列表用后端会话（覆盖静态 mock）
   const kw = searchQuery.value.trim().toLowerCase();
@@ -1544,6 +1684,7 @@ const titleName = computed(() => {
   if (mode.value === "agents") return activeAgent.value ? activeAgent.value.name : "Agents";
   if (mode.value === "dms") return activeDmAgent.value ? activeDmAgent.value.name : "消息";
   if (mode.value === "knowledge") return activeDoc.value ? activeDoc.value.title : "知识库";
+  if (mode.value === "boards") return activeBoard.value ? activeBoard.value.name : "看板";
   return sessionTitle.value || current.value.name;
 });
 
@@ -1625,6 +1766,14 @@ function switchMode(m: NavMode) {
       activeDocId.value = docs.value[0].id;
     }
   }
+  if (m === "boards") {
+    // 切到看板页：刷新看板列表。
+    void refreshBoards();
+    if (!activeBoardId.value && boards.value.length) {
+      activeBoardId.value = boards.value[0].id;
+      void openBoard(boards.value[0].id);
+    }
+  }
   if (m === "inbox") {
     // 回到“对话”页：恢复上次离开时的会话视图（而不是空的主区域）。
     const lastId = lastInboxConvId.value;
@@ -1678,6 +1827,13 @@ function selectDocFromList(item: ListItem) {
   docEditing.value = null;
 }
 
+/** boards 列表点击：按标题找到看板并打开。 */
+function selectBoardFromList(item: ListItem) {
+  const b = boards.value.find((x) => x.name === item.title);
+  if (!b) return;
+  void openBoard(b.id);
+}
+
 // —— 设置页（三栏）——
 function openSettings() {
   userMenuOpen.value = false;
@@ -1697,6 +1853,7 @@ function openSettingsFile(path: string) {
 function letter(item: ListItem): string {
   if (item.kind === "flock") return "FL";
   if (mode.value === "knowledge") return "☰";
+  if (mode.value === "boards") return "▣";
   if (item.kind === "channel") return "#";
   return item.title.slice(0, 1);
 }
@@ -2041,6 +2198,9 @@ function newItem() {
   } else if (mode.value === "knowledge") {
     // “＋ 新建文档”：进入新建编辑态。
     startDocCreate();
+  } else if (mode.value === "boards") {
+    // “＋ 新建看板”：输入名称创建。
+    startBoardCreate();
   }
 }
 
@@ -2062,6 +2222,7 @@ onMounted(() => {
   void refreshChannels();
   void refreshDms();
   void refreshDocs();
+  void refreshBoards();
   void (async () => {
     try {
       const r = await fetchMe();
@@ -2197,7 +2358,7 @@ watch(mode, (m) => {
           class="item"
           @mouseenter="hoverConvId = item.convId ?? null"
           @mouseleave="hoverConvId = null; menuConvId = null"
-          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : mode === 'dms' ? selectDmFromList(item) : mode === 'knowledge' ? selectDocFromList(item) : switchMode(mode)"
+          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : mode === 'dms' ? selectDmFromList(item) : mode === 'knowledge' ? selectDocFromList(item) : mode === 'boards' ? selectBoardFromList(item) : switchMode(mode)"
         >
           <div class="aw">
             <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
@@ -2375,11 +2536,60 @@ watch(mode, (m) => {
         </div>
 
         <!-- 看板视图 -->
-        <div v-else-if="current.showBoard" class="board show">
-          <div class="col"><h3>待办 <span>2</span></h3><div class="kc">FAQ 内容整理<div class="w h">你 · 排队</div></div><div class="kc">收集竞品定价<div class="w">Atlas · 排队</div></div></div>
-          <div class="col"><h3>进行中 <span>2</span></h3><div class="kc">首屏文案结构<div class="w">Nova · Running</div></div><div class="kc">落地页骨架<div class="w">Atlas · Failed</div></div></div>
-          <div class="col"><h3>待审 <span>1</span></h3><div class="kc">旧版首屏对比<div class="w h">你 · Review</div></div></div>
-          <div class="col"><h3>完成 <span>1</span></h3><div class="kc">项目频道建立<div class="w h">你 · Done</div></div></div>
+        <div v-else-if="mode === 'boards'" class="board-page">
+          <template v-if="activeBoard">
+            <div class="ch-head">
+              <div class="ch-info">
+                <h1>▣ {{ activeBoard.name }}</h1>
+                <div v-if="activeBoard.description" class="ch-desc">{{ activeBoard.description }}</div>
+              </div>
+              <div class="ch-actions">
+                <button class="btn danger" type="button" @click="removeActiveBoard">删除</button>
+              </div>
+            </div>
+            <div v-if="boardError" class="af-error">{{ boardError }}</div>
+            <div class="board show">
+              <div class="col" v-for="col in ([['todo','待办'],['doing','进行中'],['done','完成']] as [string,string][])" :key="col[0]">
+                <h3>{{ col[1] }} <span>{{ (boardTasksByStatus[col[0]] || []).length }}</span></h3>
+                <div
+                  v-for="t in (boardTasksByStatus[col[0]] || [])"
+                  :key="t.id"
+                  class="kc"
+                >
+                  <div>{{ t.title }}</div>
+                  <div class="w" :class="{ h: t.assigneeType === 'user' }">
+                    {{ taskAssigneeLabel(t) || '未指派' }}
+                  </div>
+                  <div class="kc-actions">
+                    <button v-if="col[0] !== 'todo'" class="kc-btn" type="button" @click="moveTask(t, 'todo')">← 待办</button>
+                    <button v-if="col[0] === 'todo'" class="kc-btn" type="button" @click="moveTask(t, 'doing')">进行 →</button>
+                    <button v-if="col[0] === 'doing'" class="kc-btn" type="button" @click="moveTask(t, 'done')">完成 →</button>
+                    <button v-if="col[0] === 'done'" class="kc-btn danger" type="button" @click="moveTask(t, 'doing')">↩ 重开</button>
+                    <button class="kc-btn danger" type="button" @click="removeBoardTask(t)">✕</button>
+                  </div>
+                </div>
+                <div v-if="!(boardTasksByStatus[col[0]] || []).length" class="ch-empty">暂无任务</div>
+              </div>
+            </div>
+            <!-- 添加任务 -->
+            <div class="ch-composer">
+              <div class="ch-input-wrap">
+                <input
+                  v-model="boardTaskInput"
+                  class="ch-input"
+                  placeholder="添加任务…（回车创建）"
+                  @keydown.enter.prevent="addBoardTask"
+                />
+                <button class="send-round" type="button" @click="addBoardTask" :disabled="!boardTaskInput.trim()">＋</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="agent-empty">
+              <p v-if="boardError" class="af-error">{{ boardError }}</p>
+              <p v-else>请从左侧列表选择一个看板，或点击「＋ 新建看板」创建。</p>
+            </div>
+          </template>
         </div>
 
         <!-- Agent 页 -->
@@ -3160,6 +3370,11 @@ watch(mode, (m) => {
 .kc { margin: 8px; padding: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .kc .w { margin-top: 8px; font-size: 11px; color: var(--dim); }
 .kc .w.h { color: var(--human); }
+.kc-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.kc-btn { border: 0; background: rgba(255,255,255,.05); color: var(--muted); font-size: 10px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.kc-btn:hover { background: rgba(255,255,255,.1); color: var(--text); }
+.kc-btn.danger { color: var(--rose); }
+.board-page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 
 .agent-page { display: block; }
 .agent-head { display: flex; gap: 16px; align-items: flex-start; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
