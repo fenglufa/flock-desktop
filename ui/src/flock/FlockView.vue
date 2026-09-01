@@ -54,6 +54,7 @@ import {
   deleteAgent,
   createDm,
   fetchMe,
+  updateMe,
   type UserInfo,
   type ChannelInfo,
   type ChannelMember,
@@ -119,6 +120,59 @@ const agentFormError = ref("");
 const agentFormBusy = ref(false);
 const currentUser = ref<UserInfo | null>(null);
 const agentsError = ref("");
+
+// —— 个人资料编辑 ——
+const profileOpen = ref(false);
+const profileBusy = ref(false);
+const profileError = ref("");
+const profileForm = reactive({ nickname: "", bio: "", avatar: "" });
+
+function openProfile() {
+  userMenuOpen.value = false;
+  profileError.value = "";
+  const u = currentUser.value;
+  profileForm.nickname = u?.nickname ?? "";
+  profileForm.bio = u?.bio ?? "";
+  profileForm.avatar = u?.avatar ?? "";
+  profileOpen.value = true;
+}
+function closeProfile() {
+  profileOpen.value = false;
+  profileError.value = "";
+}
+async function saveProfile() {
+  const nickname = profileForm.nickname.trim();
+  if (!nickname) {
+    profileError.value = "昵称不能为空";
+    return;
+  }
+  profileBusy.value = true;
+  profileError.value = "";
+  try {
+    const r = await updateMe({
+      nickname,
+      bio: profileForm.bio.trim(),
+      avatar: profileForm.avatar.trim(),
+    });
+    if (r.ok) {
+      currentUser.value = r.user;
+      profileOpen.value = false;
+    }
+  } catch (e) {
+    profileError.value = `保存失败：${String(e)}`;
+  } finally {
+    profileBusy.value = false;
+  }
+}
+/** 头像渲染：有 avatar 显示 emoji/URL，否则昵称首字。 */
+function userAvatarText(): string {
+  const u = currentUser.value;
+  if (u?.avatar) return u.avatar;
+  return (u?.nickname || "你").slice(0, 1).toUpperCase();
+}
+function userName(): string {
+  return currentUser.value?.nickname || "你";
+}
 
 async function refreshAgents() {
   try {
@@ -1978,11 +2032,11 @@ watch(mode, (m) => {
       </button>
       <div class="spacer"></div>
       <div class="user-wrap">
-        <button class="uav" type="button" @click.stop="userMenuOpen = !userMenuOpen">你</button>
+        <button class="uav" type="button" @click.stop="userMenuOpen = !userMenuOpen">{{ userAvatarText() }}</button>
         <div class="umenu" :class="{ show: userMenuOpen }" @click="userMenuOpen = false">
-          <div class="card"><div class="n">你 · 5421</div><div class="e">you@flock.local · 本机</div></div>
+          <div class="card"><div class="n">{{ userName() }}</div><div class="e">{{ currentUser?.bio || '本机用户 · Flock' }}</div></div>
           <button type="button" @click.stop="openSettings">设置</button>
-          <button type="button">个人资料</button>
+          <button type="button" @click.stop="openProfile">个人资料</button>
           <button type="button" @click="openLogDir">打开日志目录</button>
           <button type="button" class="danger" @click="quitApp">退出 Flock</button>
         </div>
@@ -2771,6 +2825,37 @@ watch(mode, (m) => {
     <span class="ok">● DSH Runtime {{ runtime.phase === 'ready' ? '已连接' : '连接中' }}</span>
     <span>{{ runtime.dshBaseUrl || '127.0.0.1' }}</span>
   </div>
+
+  <!-- 个人资料编辑模态框 -->
+  <div v-if="profileOpen" class="modal-mask" @click.self="closeProfile">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>个人资料</h3>
+        <button class="modal-x" type="button" @click="closeProfile">✕</button>
+      </div>
+      <div class="profile-form">
+        <div class="af-row">
+          <label>头像（emoji 或图片 URL）</label>
+          <input v-model="profileForm.avatar" placeholder="😀 / https://…" class="af-input" />
+        </div>
+        <div class="af-row">
+          <label>昵称</label>
+          <input v-model="profileForm.nickname" placeholder="你的昵称" class="af-input" />
+        </div>
+        <div class="af-row">
+          <label>介绍</label>
+          <textarea v-model="profileForm.bio" placeholder="一句话介绍自己" class="af-textarea" rows="2"></textarea>
+        </div>
+        <div v-if="profileError" class="af-error">{{ profileError }}</div>
+        <div class="af-actions">
+          <button class="btn pri" type="button" :disabled="profileBusy" @click="saveProfile">
+            {{ profileBusy ? '保存中…' : '保存' }}
+          </button>
+          <button class="btn" type="button" @click="closeProfile">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -3195,4 +3280,13 @@ watch(mode, (m) => {
 
 .bar { height: 28px; border-top: 1px solid var(--border); background: var(--bg-elev); display: flex; align-items: center; padding: 0 14px; font-size: 11px; color: var(--dim); gap: 12px; }
 .ok { color: var(--green); }
+
+/* —— 模态框（个人资料） —— */
+.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: grid; place-items: center; z-index: 100; }
+.modal { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 16px; padding: 24px; min-width: 380px; max-width: 480px; box-shadow: 0 8px 40px var(--panel-shadow); }
+.modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.modal-head h3 { font-size: 18px; }
+.modal-x { border: 0; background: 0; color: var(--muted); font-size: 20px; cursor: pointer; padding: 4px; }
+.modal-x:hover { color: var(--text); }
+.profile-form { display: flex; flex-direction: column; gap: 12px; }
 </style>

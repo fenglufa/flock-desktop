@@ -772,11 +772,19 @@ export interface UserInfo {
   id: string;
   nickname: string;
   bio: string;
+  /** 头像：可存 emoji（如 "😀"）或图片 URL；空则前端渲染昵称首字。 */
   avatar: string;
   createdAt: number;
   updatedAt: number;
 }
 export function fetchMe(): Promise<{ ok: boolean; user: UserInfo }> {
   return json("/flock/v1/users/me");
+}
+export function updateMe(body: {
+  nickname?: string;
+  bio?: string;
+  avatar?: string;
+}): Promise<{ ok: boolean; user: UserInfo }> {
+  return json("/flock/v1/users/me", { method: "PUT", body: JSON.stringify(body) });
 }
 
