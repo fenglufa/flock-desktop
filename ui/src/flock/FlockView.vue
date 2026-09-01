@@ -658,6 +658,7 @@ function taskAssigneeLabel(task: BoardTask): string {
     const a = agents.value.find((x) => x.id === task.assigneeId);
     return a?.name || task.assigneeId.slice(0, 8);
   }
+  if (task.assigneeId === "me") return currentUser.value?.nickname || "你";
   return task.assigneeId.slice(0, 8);
 }
 
