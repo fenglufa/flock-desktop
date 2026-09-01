@@ -73,6 +73,11 @@ import {
   deleteDm,
   fetchDmMessages,
   postDmMessage,
+  type KnowledgeDoc,
+  fetchKnowledgeDocs,
+  createKnowledgeDoc,
+  updateKnowledgeDoc,
+  deleteKnowledgeDoc,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -417,6 +422,103 @@ function dmSenderLabel(m: DmMessage): string {
 }
 /** 私信消息时间。 */
 function dmTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+// —— 多 Agent 协作平台：知识文档（knowledge_docs 第二期）——
+const docs = ref<KnowledgeDoc[]>([]);
+const activeDocId = ref<string | null>(null);
+/** 编辑态：null=浏览；''=新建；id=编辑该文档。 */
+const docEditing = ref<string | null>(null);
+const docForm = reactive({ title: "", content: "" });
+const docError = ref("");
+const docBusy = ref(false);
+const docsError = ref("");
+
+async function refreshDocs() {
+  try {
+    const r = await fetchKnowledgeDocs();
+    docs.value = r.ok ? r.docs : [];
+    docsError.value = "";
+    if (activeDocId.value && !docs.value.some((d) => d.id === activeDocId.value)) {
+      activeDocId.value = null;
+    }
+  } catch (e) {
+    docsError.value = `读取知识库失败：${String(e)}`;
+  }
+}
+
+const activeDoc = computed<KnowledgeDoc | null>(() => {
+  if (!activeDocId.value) return null;
+  return docs.value.find((d) => d.id === activeDocId.value) ?? null;
+});
+
+function startDocCreate() {
+  docEditing.value = "";
+  docForm.title = "";
+  docForm.content = "";
+  docError.value = "";
+}
+function startDocEdit() {
+  const d = activeDoc.value;
+  if (!d) return;
+  docEditing.value = d.id;
+  docForm.title = d.title;
+  docForm.content = d.content;
+  docError.value = "";
+}
+function cancelDocEdit() {
+  docEditing.value = null;
+  docError.value = "";
+}
+async function saveDoc() {
+  const title = docForm.title.trim();
+  if (!title) {
+    docError.value = "请填写文档标题";
+    return;
+  }
+  docBusy.value = true;
+  docError.value = "";
+  try {
+    if (docEditing.value === "") {
+      const r = await createKnowledgeDoc({ title, content: docForm.content });
+      if (r.ok) {
+        activeDocId.value = r.doc.id;
+        docEditing.value = null;
+        await refreshDocs();
+      }
+    } else if (docEditing.value) {
+      const r = await updateKnowledgeDoc(docEditing.value, { title, content: docForm.content });
+      if (r.ok) {
+        activeDocId.value = r.doc.id;
+        docEditing.value = null;
+        await refreshDocs();
+      }
+    }
+  } catch (e) {
+    docError.value = `保存失败：${String(e)}`;
+  } finally {
+    docBusy.value = false;
+  }
+}
+async function removeActiveDoc() {
+  const d = activeDoc.value;
+  if (!d) return;
+  if (!confirm(`删除文档「${d.title}」？该操作不可撤销。`)) return;
+  docBusy.value = true;
+  docError.value = "";
+  try {
+    await deleteKnowledgeDoc(d.id);
+    activeDocId.value = null;
+    await refreshDocs();
+  } catch (e) {
+    docError.value = `删除失败：${String(e)}`;
+  } finally {
+    docBusy.value = false;
+  }
+}
+/** 知识文档时间。 */
+function docTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
@@ -1380,6 +1482,17 @@ const current = computed(() => {
     }));
     return { ...v, list };
   }
+  if (mode.value === "knowledge") {
+    // knowledge 列表用后端真实文档（覆盖静态 mock）。
+    const list: ListItem[] = docs.value.map((d) => ({
+      kind: "channel",
+      title: d.title,
+      sub: d.content ? d.content.replace(/\s+/g, " ").trim().slice(0, 40) : "文档",
+      time: d.updatedAt ? new Date(d.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+      active: d.id === activeDocId.value,
+    }));
+    return { ...v, list };
+  }
   if (mode.value !== "inbox") return v;
   // inbox 列表用后端会话（覆盖静态 mock）
   const kw = searchQuery.value.trim().toLowerCase();
@@ -1430,6 +1543,7 @@ const titleName = computed(() => {
   if (mode.value === "channels") return activeChannel.value ? `# ${activeChannel.value.name}` : "频道";
   if (mode.value === "agents") return activeAgent.value ? activeAgent.value.name : "Agents";
   if (mode.value === "dms") return activeDmAgent.value ? activeDmAgent.value.name : "消息";
+  if (mode.value === "knowledge") return activeDoc.value ? activeDoc.value.title : "知识库";
   return sessionTitle.value || current.value.name;
 });
 
@@ -1504,6 +1618,13 @@ function switchMode(m: NavMode) {
       activeChannelId.value = channels.value[0].id;
     }
   }
+  if (m === "knowledge") {
+    // 切到知识库页：刷新文档列表。
+    void refreshDocs();
+    if (!activeDocId.value && docs.value.length) {
+      activeDocId.value = docs.value[0].id;
+    }
+  }
   if (m === "inbox") {
     // 回到“对话”页：恢复上次离开时的会话视图（而不是空的主区域）。
     const lastId = lastInboxConvId.value;
@@ -1549,6 +1670,14 @@ function selectDmFromList(item: ListItem) {
   void openDm(dm.id);
 }
 
+/** knowledge 列表点击：按标题找到文档并选中。 */
+function selectDocFromList(item: ListItem) {
+  const d = docs.value.find((x) => x.title === item.title);
+  if (!d) return;
+  activeDocId.value = d.id;
+  docEditing.value = null;
+}
+
 // —— 设置页（三栏）——
 function openSettings() {
   userMenuOpen.value = false;
@@ -1567,6 +1696,7 @@ function openSettingsFile(path: string) {
 
 function letter(item: ListItem): string {
   if (item.kind === "flock") return "FL";
+  if (mode.value === "knowledge") return "☰";
   if (item.kind === "channel") return "#";
   return item.title.slice(0, 1);
 }
@@ -1908,6 +2038,9 @@ function newItem() {
     const agent = agents.value.find((a) => a.name === name.trim());
     if (!agent) { dmsError.value = `未找到名为「${name.trim()}」的 Agent`; return; }
     void startDmWith(agent);
+  } else if (mode.value === "knowledge") {
+    // “＋ 新建文档”：进入新建编辑态。
+    startDocCreate();
   }
 }
 
@@ -1928,6 +2061,7 @@ onMounted(() => {
   void refreshAgents();
   void refreshChannels();
   void refreshDms();
+  void refreshDocs();
   void (async () => {
     try {
       const r = await fetchMe();
@@ -2063,7 +2197,7 @@ watch(mode, (m) => {
           class="item"
           @mouseenter="hoverConvId = item.convId ?? null"
           @mouseleave="hoverConvId = null; menuConvId = null"
-          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : mode === 'dms' ? selectDmFromList(item) : switchMode(mode)"
+          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : mode === 'dms' ? selectDmFromList(item) : mode === 'knowledge' ? selectDocFromList(item) : switchMode(mode)"
         >
           <div class="aw">
             <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
@@ -2459,10 +2593,58 @@ watch(mode, (m) => {
         </div>
 
         <!-- 知识库视图 -->
-        <div v-else-if="current.showKnowledge" class="knowledge">
-          <p class="k-title"><strong>品牌与设计</strong></p>
-          <p>品牌规范 v2.pdf</p>
-          <p>竞品调研-摘要.md</p>
+        <div v-else-if="mode === 'knowledge'" class="agent-page show">
+          <template v-if="docEditing !== null">
+            <!-- 新建/编辑文档 -->
+            <div class="agent-head">
+              <div class="bigav">☰</div>
+              <div class="ah">
+                <h1>{{ docEditing === '' ? '新建文档' : '编辑文档' }}</h1>
+              </div>
+            </div>
+            <div class="agent-form">
+              <div class="af-row">
+                <label>标题</label>
+                <input v-model="docForm.title" placeholder="文档标题" class="af-input" />
+              </div>
+              <div class="af-row">
+                <label>内容</label>
+                <textarea v-model="docForm.content" placeholder="正文（Markdown 或纯文本）" class="af-textarea" rows="12"></textarea>
+              </div>
+              <div v-if="docError" class="af-error">{{ docError }}</div>
+              <div class="af-actions">
+                <button class="btn pri" type="button" :disabled="docBusy" @click="saveDoc">
+                  {{ docBusy ? '保存中…' : '保存' }}
+                </button>
+                <button class="btn" type="button" @click="cancelDocEdit">取消</button>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="activeDoc">
+            <!-- 文档详情 -->
+            <div class="agent-head">
+              <div class="bigav">☰</div>
+              <div class="ah">
+                <h1>{{ activeDoc.title }}</h1>
+                <div class="meta-row">
+                  <span class="pill">更新于 {{ docTime(activeDoc.updatedAt) }}</span>
+                </div>
+              </div>
+              <div class="actions">
+                <button class="btn" type="button" @click="startDocEdit">编辑</button>
+                <button class="btn danger" type="button" :disabled="docBusy" @click="removeActiveDoc">删除</button>
+              </div>
+            </div>
+            <div class="af-section">
+              <div class="af-prompt-text">{{ activeDoc.content || '（空文档）' }}</div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="agent-empty">
+              <p v-if="docsError" class="af-error">{{ docsError }}</p>
+              <p v-else>知识库暂无文档。点击「＋ 新建目录 / 文档」创建。</p>
+            </div>
+          </template>
         </div>
 
         <!-- 对话视图（消息时间线） -->

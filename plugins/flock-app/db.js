@@ -110,6 +110,17 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       thread_parent_id TEXT,
       created_at       INTEGER NOT NULL
     );
+    -- 知识文档（第二期）
+    CREATE TABLE IF NOT EXISTS knowledge_docs (
+      id           TEXT PRIMARY KEY,
+      title        TEXT NOT NULL,
+      content      TEXT DEFAULT '',
+      owner_type   TEXT NOT NULL,
+      owner_id     TEXT NOT NULL,
+      channel_id   TEXT,
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    );
   `)
   // 幂等迁移：老库补 preset_id / workspace / turn 列（已存在则忽略）。
   try {
@@ -349,6 +360,31 @@ export function openFlockDb(dbPath = defaultDbPath()) {
       return normalizeChannelMessage(db.prepare('SELECT * FROM channel_messages WHERE id = ?').get(id))
     },
 
+    // ===== 知识文档（knowledge_docs）=====
+    listKnowledgeDocs() {
+      return db.prepare('SELECT * FROM knowledge_docs ORDER BY updated_at DESC').all().map(normalizeKnowledgeDoc)
+    },
+    getKnowledgeDoc(id) {
+      const row = db.prepare('SELECT * FROM knowledge_docs WHERE id = ?').get(id)
+      return row ? normalizeKnowledgeDoc(row) : undefined
+    },
+    createKnowledgeDoc({ title, content, ownerType, ownerId, channelId }) {
+      const id = randomUUID()
+      const t = now()
+      db.prepare('INSERT INTO knowledge_docs (id, title, content, owner_type, owner_id, channel_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run(id, title, content ?? '', ownerType, ownerId, channelId ?? null, t, t)
+      return this.getKnowledgeDoc(id)
+    },
+    updateKnowledgeDoc(id, { title, content }) {
+      db.prepare('UPDATE knowledge_docs SET title = ?, content = ?, updated_at = ? WHERE id = ?')
+        .run(title ?? null, content ?? null, now(), id)
+      return this.getKnowledgeDoc(id)
+    },
+    deleteKnowledgeDoc(id) {
+      db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(id)
+      return true
+    },
+
     getMessage(id) {
       return normalizeMessage(db.prepare('SELECT * FROM messages WHERE id = ?').get(id))
     },
@@ -464,6 +500,19 @@ function normalizeChannelMessage(row) {
     content: row.content ?? '',
     threadParentId: row.thread_parent_id ?? undefined,
     createdAt: row.created_at,
+  }
+}
+
+function normalizeKnowledgeDoc(row) {
+  return {
+    id: row.id,
+    title: row.title ?? '',
+    content: row.content ?? '',
+    ownerType: row.owner_type ?? '',
+    ownerId: row.owner_id ?? '',
+    channelId: row.channel_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 

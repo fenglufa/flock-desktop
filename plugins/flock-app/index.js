@@ -1086,6 +1086,48 @@ async function handleV1(ctx, store, req, res) {
     return
   }
 
+  // 多 Agent 协作平台：知识文档（knowledge_docs 第二期）
+  if (rest[0] === 'knowledge') {
+    if (rest.length === 1 && method === 'GET') {
+      writeJson(res, 200, { ok: true, docs: store.listKnowledgeDocs() })
+      return
+    }
+    if (rest.length === 1 && method === 'POST') {
+      const body = await readJsonBody(req)
+      const me = store.getMe()
+      const doc = store.createKnowledgeDoc({
+        title: String(body.title ?? '').trim() || '未命名文档',
+        content: String(body.content ?? ''),
+        ownerType: body.ownerType ?? 'user',
+        ownerId: body.ownerId ?? me?.id ?? 'local',
+        channelId: body.channelId ?? undefined,
+      })
+      writeJson(res, 201, { ok: true, doc })
+      return
+    }
+    if (rest.length === 2 && method === 'GET') {
+      const doc = store.getKnowledgeDoc(rest[1])
+      if (!doc) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      writeJson(res, 200, { ok: true, doc })
+      return
+    }
+    if (rest.length === 2 && method === 'PUT') {
+      const doc = store.getKnowledgeDoc(rest[1])
+      if (!doc) { writeJson(res, 404, { ok: false, error: { code: 'not-found' } }); return }
+      const body = await readJsonBody(req)
+      store.updateKnowledgeDoc(rest[1], { title: body.title ?? doc.title, content: body.content ?? doc.content })
+      writeJson(res, 200, { ok: true, doc: store.getKnowledgeDoc(rest[1]) })
+      return
+    }
+    if (rest.length === 2 && method === 'DELETE') {
+      store.deleteKnowledgeDoc(rest[1])
+      writeJson(res, 200, { ok: true, deleted: rest[1] })
+      return
+    }
+    writeJson(res, 405, { ok: false, error: { code: 'method-not-allowed', method } })
+    return
+  }
+
   // settings：设置功能（capabilities / general / general/*）。
   if (rest[0] === 'settings') {
     // 顶层兜底：任何未捕获 rejection 都转 500，绝不冒泡干掉 DSH 进程。

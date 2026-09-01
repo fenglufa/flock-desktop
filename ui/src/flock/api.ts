@@ -788,3 +788,36 @@ export function updateMe(body: {
   return json("/flock/v1/users/me", { method: "PUT", body: JSON.stringify(body) });
 }
 
+// —— 多 Agent 协作平台：知识文档（/flock/v1/knowledge，第二期）——
+export interface KnowledgeDoc {
+  id: string;
+  title: string;
+  content: string;
+  ownerType: string;
+  ownerId: string;
+  channelId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+export function fetchKnowledgeDocs(): Promise<{ ok: boolean; docs: KnowledgeDoc[] }> {
+  return json("/flock/v1/knowledge");
+}
+export function createKnowledgeDoc(body: {
+  title: string;
+  content?: string;
+  ownerType?: string;
+  ownerId?: string;
+  channelId?: string;
+}): Promise<{ ok: boolean; doc: KnowledgeDoc }> {
+  return json("/flock/v1/knowledge", { method: "POST", body: JSON.stringify(body) });
+}
+export function updateKnowledgeDoc(
+  id: string,
+  body: Partial<{ title: string; content: string }>,
+): Promise<{ ok: boolean; doc: KnowledgeDoc }> {
+  return json(`/flock/v1/knowledge/${id}`, { method: "PUT", body: JSON.stringify(body) });
+}
+export function deleteKnowledgeDoc(id: string): Promise<{ ok: boolean; deleted: string }> {
+  return json(`/flock/v1/knowledge/${id}`, { method: "DELETE", body: JSON.stringify({}) });
+}
+
