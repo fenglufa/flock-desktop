@@ -537,6 +537,8 @@ const activeBoardId = ref<string | null>(null);
 const boardTasks = ref<BoardTask[]>([]);
 const boardError = ref("");
 const boardTaskInput = ref("");
+/** 新建任务时选中的指派对象：""=未指派；"user:xxx"/"agent:xxx"。 */
+const boardAssignKey = ref("");
 /** 当前看板加载的完整 board 对象。 */
 const activeBoard = computed<BoardInfo | null>(() => {
   if (!activeBoardId.value) return null;
@@ -612,8 +614,16 @@ async function addBoardTask() {
   const raw = boardTaskInput.value.trim();
   if (!raw || !activeBoardId.value) return;
   boardTaskInput.value = "";
+  const assignKey = boardAssignKey.value;
+  boardAssignKey.value = "";
+  const [assignType, assignId] = assignKey ? assignKey.split(":") : [];
   try {
-    const r = await createBoardTask({ boardId: activeBoardId.value, title: raw });
+    const r = await createBoardTask({
+      boardId: activeBoardId.value,
+      title: raw,
+      assigneeType: assignType || undefined,
+      assigneeId: assignId || undefined,
+    });
     if (r.ok) boardTasks.value = [...boardTasks.value, r.task];
   } catch (e) {
     boardError.value = `添加任务失败：${String(e)}`;
@@ -651,6 +661,29 @@ function taskAssigneeLabel(task: BoardTask): string {
   return task.assigneeId.slice(0, 8);
 }
 
+/** 卡片上快速改指派：type/id 传空则清除指派。 */
+async function assignTask(task: BoardTask, type: string, id: string) {
+  try {
+    const r = await updateBoardTask(task.id, { assigneeType: type, assigneeId: id });
+    if (r.ok) {
+      boardTasks.value = boardTasks.value.map((t) => (t.id === task.id ? r.task : t));
+    }
+  } catch (e) {
+    boardError.value = `指派失败：${String(e)}`;
+  }
+}
+
+/** 卡片指派 select 的 change 处理。 */
+function onTaskAssignChange(e: Event, task: BoardTask) {
+  const val = (e.target as HTMLSelectElement).value;
+  if (!val) {
+    void assignTask(task, "", "");
+    return;
+  }
+  const [type, id] = val.split(":");
+  void assignTask(task, type, id || "");
+}
+
 // —— 多 Agent 协作平台：频道（一级容器，可含多个 Agent 成员，@定向/广播派发）——
 const channels = ref<ChannelInfo[]>([]);
 const activeChannelId = ref<string | null>(null);
@@ -661,6 +694,42 @@ const channelMsgs = ref<ChannelMessage[]>([]);
 const channelsError = ref("");
 /** 频道消息输入框。 */
 const channelInput = ref("");
+/** 频道 @ 补全菜单状态。 */
+const chAtOpen = ref(false);
+const chAtQuery = ref("");
+/** 补全候选：当前频道内的 Agent 成员（去重），返回 AgentInfo 列表。 */
+const chAtFiltered = computed<AgentInfo[]>(() => {
+  const memberAgents = activeChannelAgents.value
+    .map((m) => agents.value.find((x) => x.id === m.memberId))
+    .filter((x): x is AgentInfo => !!x);
+  if (!chAtQuery.value) return memberAgents;
+  const q = chAtQuery.value.toLowerCase();
+  return memberAgents.filter((a) => a.name.toLowerCase().includes(q));
+});
+/** 频道输入 @ 补全：输入 @ 后弹出当前频道内的 Agent 成员列表。 */
+function onChannelInput() {
+  const t = channelInput.value;
+  const atIdx = t.lastIndexOf("@");
+  if (atIdx >= 0) {
+    chAtQuery.value = t.slice(atIdx + 1);
+    chAtOpen.value = true;
+  } else {
+    chAtOpen.value = false;
+  }
+}
+function pickChannelAt(a: AgentInfo) {
+  if (!a?.name) return;
+  // 替换最后一个 @ 前缀为 @AgentName
+  const atIdx = channelInput.value.lastIndexOf("@");
+  if (atIdx >= 0) {
+    channelInput.value = channelInput.value.slice(0, atIdx) + "@" + a.name + " ";
+  }
+  chAtOpen.value = false;
+}
+/** 当前频道内的 Agent 成员（详情对象的成员里 memberType=agent）。 */
+const activeChannelAgents = computed<ChannelMember[]>(() =>
+  (channelDetail.value?.members ?? []).filter((m) => m.memberType === "agent"),
+);
 /** 频道成员管理面板是否展开。 */
 const channelMemberOpen = ref(false);
 /** 频道内消息轮询定时器（Agent 异步回复后刷新可见）。 */
@@ -2565,6 +2634,12 @@ watch(mode, (m) => {
                     <button v-if="col[0] === 'todo'" class="kc-btn" type="button" @click="moveTask(t, 'doing')">进行 →</button>
                     <button v-if="col[0] === 'doing'" class="kc-btn" type="button" @click="moveTask(t, 'done')">完成 →</button>
                     <button v-if="col[0] === 'done'" class="kc-btn danger" type="button" @click="moveTask(t, 'doing')">↩ 重开</button>
+                    <!-- 卡片快速指派/改派 -->
+                    <select class="kc-assign" :value="t.assigneeType + ':' + (t.assigneeId || '')" @change="onTaskAssignChange($event, t)">
+                      <option value="">未指派</option>
+                      <option value="user:me">用户（你）</option>
+                      <option v-for="a in agents" :key="a.id" :value="'agent:' + a.id">{{ a.name }}</option>
+                    </select>
                     <button class="kc-btn danger" type="button" @click="removeBoardTask(t)">✕</button>
                   </div>
                 </div>
@@ -2574,13 +2649,20 @@ watch(mode, (m) => {
             <!-- 添加任务 -->
             <div class="ch-composer">
               <div class="ch-input-wrap">
-                <input
-                  v-model="boardTaskInput"
-                  class="ch-input"
-                  placeholder="添加任务…（回车创建）"
-                  @keydown.enter.prevent="addBoardTask"
-                />
-                <button class="send-round" type="button" @click="addBoardTask" :disabled="!boardTaskInput.trim()">＋</button>
+                <div class="board-add-row">
+                  <input
+                    v-model="boardTaskInput"
+                    class="ch-input"
+                    placeholder="添加任务…（回车创建）"
+                    @keydown.enter.prevent="addBoardTask"
+                  />
+                  <select v-model="boardAssignKey" class="ch-assign-select">
+                    <option value="">未指派</option>
+                    <option value="user:me">用户（你）</option>
+                    <option v-for="a in agents" :key="a.id" :value="'agent:' + a.id">{{ a.name }}</option>
+                  </select>
+                  <button class="send-round" type="button" @click="addBoardTask" :disabled="!boardTaskInput.trim()">＋</button>
+                </div>
               </div>
             </div>
           </template>
@@ -2737,12 +2819,25 @@ watch(mode, (m) => {
             <!-- 频道输入框 -->
             <div class="ch-composer">
               <div class="ch-input-wrap">
-                <input
-                  v-model="channelInput"
-                  class="ch-input"
-                  placeholder="写消息…（@Agent名 可定向派发）"
-                  @keydown.enter.prevent="sendChannelMessage"
-                />
+                <div style="position:relative;flex:1">
+                  <input
+                    v-model="channelInput"
+                    class="ch-input"
+                    placeholder="写消息…（@Agent名 可定向派发）"
+                    @keydown.enter.prevent="sendChannelMessage"
+                    @input="onChannelInput"
+                  />
+                  <!-- @Agent 补全菜单 -->
+                  <div v-if="chAtOpen && chAtFiltered.length" class="ch-at-menu">
+                    <button
+                      v-for="a in chAtFiltered"
+                      :key="a.id"
+                      type="button"
+                      class="ch-at-item"
+                      @mousedown.prevent="pickChannelAt(a)"
+                    >@ {{ a.name }} <span class="ch-at-desc">{{ a.description || a.model }}</span></button>
+                  </div>
+                </div>
                 <button class="send-round" type="button" @click="sendChannelMessage" :disabled="!channelInput.trim()">↑</button>
               </div>
             </div>
@@ -3374,7 +3469,14 @@ watch(mode, (m) => {
 .kc-btn { border: 0; background: rgba(255,255,255,.05); color: var(--muted); font-size: 10px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
 .kc-btn:hover { background: rgba(255,255,255,.1); color: var(--text); }
 .kc-btn.danger { color: var(--rose); }
+.kc-assign { border: 0; background: rgba(255,255,255,.05); color: var(--muted); font-size: 10px; padding: 3px 4px; border-radius: 4px; cursor: pointer; max-width: 72px; }
 .board-page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.board-add-row { display: flex; gap: 6px; align-items: center; flex: 1; }
+.ch-assign-select { background: var(--field-bg); border: 1px solid var(--ctrl-border); border-radius: 8px; color: var(--text); font-size: 12px; padding: 8px 6px; outline: 0; max-width: 110px; }
+.ch-at-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 4px); background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 4px; z-index: 30; max-height: 180px; overflow-y: auto; box-shadow: 0 6px 24px var(--panel-shadow); }
+.ch-at-item { display: flex; gap: 6px; align-items: baseline; width: 100%; text-align: left; border: 0; background: 0; color: var(--text); padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; }
+.ch-at-item:hover { background: var(--soft); }
+.ch-at-desc { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .agent-page { display: block; }
 .agent-head { display: flex; gap: 16px; align-items: flex-start; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
