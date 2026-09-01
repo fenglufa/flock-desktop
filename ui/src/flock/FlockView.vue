@@ -66,6 +66,12 @@ import {
   postChannelMessage,
   addChannelMember,
   removeChannelMember,
+  type DmInfo,
+  type DmMessage,
+  fetchDms,
+  deleteDm,
+  fetchDmMessages,
+  postDmMessage,
 } from "./api";
 
 const runtime = useRuntimeStatus();
@@ -241,12 +247,123 @@ async function startDmWith(agent: AgentInfo) {
   try {
     const r = await createDm({ agentId: agent.id });
     if (r.ok) {
-      // 暂切到“消息”视图；DM 会话完整对接在下一步实现。
+      await refreshDms();
+      activeDmId.value = r.dm.id;
       mode.value = "dms";
+      void openDm(r.dm.id);
     }
   } catch (e) {
     console.error("create dm failed:", e);
   }
+}
+
+// —— 多 Agent 协作平台：私信（DM，用户与单个 Agent 的私聊会话）——
+const dms = ref<DmInfo[]>([]);
+const activeDmId = ref<string | null>(null);
+const dmMsgs = ref<DmMessage[]>([]);
+const dmInput = ref("");
+const dmsError = ref("");
+/** 私信消息轮询定时器（Agent 异步回复后刷新可见）。 */
+let dmPollTimer: ReturnType<typeof setInterval> | null = null;
+const activeDm = computed<DmInfo | null>(() => {
+  if (!activeDmId.value) return null;
+  return dms.value.find((d) => d.id === activeDmId.value) ?? null;
+});
+/** 当前 DM 对端的 Agent。 */
+const activeDmAgent = computed<AgentInfo | null>(() => {
+  const dm = activeDm.value;
+  if (!dm) return null;
+  return agents.value.find((a) => a.id === dm.agentId) ?? null;
+});
+
+async function refreshDms() {
+  try {
+    const r = await fetchDms();
+    dms.value = r.ok ? r.dms : [];
+    dmsError.value = "";
+    if (activeDmId.value && !dms.value.some((d) => d.id === activeDmId.value)) {
+      activeDmId.value = null;
+      dmMsgs.value = [];
+    }
+  } catch (e) {
+    dmsError.value = `读取私信列表失败：${String(e)}`;
+  }
+}
+
+async function openDm(id: string) {
+  activeDmId.value = id;
+  dmMsgs.value = [];
+  try {
+    const r = await fetchDmMessages(id);
+    if (r.ok) dmMsgs.value = r.messages;
+  } catch (e) {
+    dmsError.value = `打开私信失败：${String(e)}`;
+  }
+}
+
+async function refreshDmMessages() {
+  if (!activeDmId.value) return;
+  try {
+    const r = await fetchDmMessages(activeDmId.value);
+    if (r.ok) dmMsgs.value = r.messages;
+  } catch {
+    /* 轮询临时失败忽略 */
+  }
+}
+function startDmPolling() {
+  stopDmPolling();
+  dmPollTimer = setInterval(() => void refreshDmMessages(), 2000);
+}
+function stopDmPolling() {
+  if (dmPollTimer) {
+    clearInterval(dmPollTimer);
+    dmPollTimer = null;
+  }
+}
+
+async function sendDmMessage() {
+  const raw = dmInput.value.trim();
+  if (!raw || !activeDmId.value) return;
+  dmInput.value = "";
+  try {
+    const r = await postDmMessage(activeDmId.value, {
+      senderType: "user",
+      senderId: currentUser.value?.id ?? "",
+      content: raw,
+    });
+    if (r.ok) {
+      dmMsgs.value = [...dmMsgs.value, r.message];
+      // Agent 回复由 flock-runtime 异步落库；启动轮询刷新。
+      startDmPolling();
+    }
+  } catch (e) {
+    dmsError.value = `发送消息失败：${String(e)}`;
+    dmInput.value = raw;
+  }
+}
+
+async function removeActiveDm() {
+  const dm = activeDm.value;
+  if (!dm) return;
+  if (!confirm("删除这条私信对话？")) return;
+  try {
+    await deleteDm(dm.id);
+    activeDmId.value = null;
+    dmMsgs.value = [];
+    await refreshDms();
+  } catch (e) {
+    dmsError.value = `删除私信失败：${String(e)}`;
+  }
+}
+
+/** 私信发送者显示名。 */
+function dmSenderLabel(m: DmMessage): string {
+  if (m.senderType === "user") return currentUser.value?.nickname || "你";
+  return activeDmAgent.value?.name || m.senderId || "Agent";
+}
+/** 私信消息时间。 */
+function dmTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 // —— 多 Agent 协作平台：频道（一级容器，可含多个 Agent 成员，@定向/广播派发）——
@@ -1180,7 +1297,22 @@ const current = computed(() => {
       sub: a.description || (a.abilities ?? []).join(" · ") || "Agent 成员",
       time: a.updatedAt ? new Date(a.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       active: a.id === activeAgentId.value,
-    }));
+    })); 
+    return { ...v, list };
+  }
+  if (mode.value === "dms") {
+    // dms 列表用后端真实私信（覆盖静态 mock）：标题 = 对端 Agent 名，摘要 = 最后一条消息。
+    const list: ListItem[] = dms.value.map((d) => {
+      const agent = agents.value.find((a) => a.id === d.agentId);
+      const last = dmMsgs.value.length && activeDmId.value === d.id ? dmMsgs.value[dmMsgs.value.length - 1] : undefined;
+      return {
+        kind: "agent",
+        title: agent?.name || d.agentId.slice(0, 8),
+        sub: last ? last.content.slice(0, 40) : "私信",
+        time: d.updatedAt ? new Date(d.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+        active: d.id === activeDmId.value,
+      };
+    });
     return { ...v, list };
   }
   if (mode.value === "channels") {
@@ -1243,6 +1375,7 @@ const titleName = computed(() => {
   if (mode.value === "inbox" && !inboxStarted.value) return "Flock";
   if (mode.value === "channels") return activeChannel.value ? `# ${activeChannel.value.name}` : "频道";
   if (mode.value === "agents") return activeAgent.value ? activeAgent.value.name : "Agents";
+  if (mode.value === "dms") return activeDmAgent.value ? activeDmAgent.value.name : "消息";
   return sessionTitle.value || current.value.name;
 });
 
@@ -1302,6 +1435,14 @@ function switchMode(m: NavMode) {
       activeAgentId.value = agents.value[0].id;
     }
   }
+  if (m === "dms") {
+    // 切到消息页：刷新私信列表；有 DM 时默认选中第一个（无选中态时）。
+    void refreshDms();
+    if (!activeDmId.value && dms.value.length) {
+      activeDmId.value = dms.value[0].id;
+      void openDm(dms.value[0].id);
+    }
+  }
   if (m === "channels") {
     // 切到频道页：刷新频道列表；有频道时默认选中第一个。
     void refreshChannels();
@@ -1342,6 +1483,16 @@ function selectChannelFromList(item: ListItem) {
   const c = channels.value.find((x) => x.name === item.title);
   if (!c) return;
   void openChannel(c.id);
+}
+
+/** dms 列表点击：按标题（Agent 名）找到私信并打开。 */
+function selectDmFromList(item: ListItem) {
+  const dm = dms.value.find((d) => {
+    const a = agents.value.find((x) => x.name === item.title);
+    return a ? d.agentId === a.id : false;
+  });
+  if (!dm) return;
+  void openDm(dm.id);
 }
 
 // —— 设置页（三栏）——
@@ -1695,6 +1846,14 @@ function newItem() {
   } else if (mode.value === "channels") {
     // “＋ 新建频道”：输入名称创建。
     startChannelCreate();
+  } else if (mode.value === "dms") {
+    // “＋ 新的私信”：从 Agent 列表中选择发起私信。
+    // 简易方案：弹出 prompt 输入 Agent 名称。
+    const name = prompt("发起私信：输入 Agent 名称");
+    if (!name || !name.trim()) return;
+    const agent = agents.value.find((a) => a.name === name.trim());
+    if (!agent) { dmsError.value = `未找到名为「${name.trim()}」的 Agent`; return; }
+    void startDmWith(agent);
   }
 }
 
@@ -1710,10 +1869,11 @@ function greeting(): string {
 onMounted(() => {
   startApprovalPolling();
   startQuestionPolling();
-  onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); stopChannelPolling(); });
+  onUnmounted(() => { stopApprovalPolling(); stopQuestionPolling(); stopChannelPolling(); stopDmPolling(); });
   void refreshConversations();
   void refreshAgents();
   void refreshChannels();
+  void refreshDms();
   void (async () => {
     try {
       const r = await fetchMe();
@@ -1793,9 +1953,10 @@ watch(
   { deep: true, flush: "post" },
 );
 
-// 离开频道视图时停止频道消息轮询（Agent 回复轮询只在频道页内进行）。
+// 离开频道/私信视图时停止消息轮询（Agent 回复轮询只在对应页内进行）。
 watch(mode, (m) => {
   if (m !== "channels") stopChannelPolling();
+  if (m !== "dms") stopDmPolling();
 });
 </script>
 
@@ -1813,7 +1974,7 @@ watch(mode, (m) => {
       >
         <span class="ico">{{ { inbox: '✦', dms: '✉', channels: '#', boards: '▣', knowledge: '☰', agents: '◎' }[m] }}</span>
         {{ { inbox: '对话', dms: '消息', channels: '频道', boards: '看板', knowledge: '知识', agents: 'Agents' }[m] }}
-        <span v-if="m === 'dms'" class="badge">2</span>
+        <span v-if="m === 'dms' && dms.length" class="badge">{{ dms.length }}</span>
       </button>
       <div class="spacer"></div>
       <div class="user-wrap">
@@ -1848,7 +2009,7 @@ watch(mode, (m) => {
           class="item"
           @mouseenter="hoverConvId = item.convId ?? null"
           @mouseleave="hoverConvId = null; menuConvId = null"
-          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : switchMode(mode)"
+          @click="mode === 'inbox' ? openExistingInbox(item) : mode === 'agents' ? selectAgentFromList(item) : mode === 'channels' ? selectChannelFromList(item) : mode === 'dms' ? selectDmFromList(item) : switchMode(mode)"
         >
           <div class="aw">
             <div v-if="item.kind !== 'flock'" class="av" :class="{ ch: item.kind === 'channel', ag: item.kind === 'agent' }">
@@ -2196,6 +2357,53 @@ watch(mode, (m) => {
           </template>
         </div>
 
+        <!-- 私信视图 -->
+        <div v-else-if="mode === 'dms'" class="channel-page">
+          <template v-if="activeDm">
+            <div class="ch-head">
+              <div class="ch-info">
+                <h1>@ {{ activeDmAgent?.name || '私信' }}</h1>
+                <div v-if="activeDmAgent?.description" class="ch-desc">{{ activeDmAgent.description }}</div>
+              </div>
+              <div class="ch-actions">
+                <button class="btn danger" type="button" @click="removeActiveDm">删除对话</button>
+              </div>
+            </div>
+            <!-- 私信消息区 -->
+            <div class="ch-msgs">
+              <div v-for="m in dmMsgs" :key="m.id" class="msg" :class="m.senderType === 'user' ? 'human' : 'flock'">
+                <div class="ma">{{ m.senderType === 'user' ? (currentUser?.nickname || '你').slice(0,1).toUpperCase() : (activeDmAgent?.name || 'A').slice(0,1).toUpperCase() }}</div>
+                <div>
+                  <div class="meta">
+                    <strong>{{ dmSenderLabel(m) }}</strong>
+                    <span> · {{ dmTime(m.createdAt) }}</span>
+                  </div>
+                  <div class="bub" style="white-space:pre-wrap">{{ m.content }}</div>
+                </div>
+              </div>
+              <div v-if="!dmMsgs.length" class="ch-empty">暂无消息，发送第一条私信开始对话。</div>
+            </div>
+            <!-- 私信输入框 -->
+            <div class="ch-composer">
+              <div class="ch-input-wrap">
+                <input
+                  v-model="dmInput"
+                  class="ch-input"
+                  placeholder="发消息…"
+                  @keydown.enter.prevent="sendDmMessage"
+                />
+                <button class="send-round" type="button" @click="sendDmMessage" :disabled="!dmInput.trim()">↑</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="agent-empty">
+              <p v-if="dmsError" class="af-error">{{ dmsError }}</p>
+              <p v-else>暂无私信。点击「＋ 新的私信」或从 Agents 详情页发起私信。</p>
+            </div>
+          </template>
+        </div>
+
         <!-- 知识库视图 -->
         <div v-else-if="current.showKnowledge" class="knowledge">
           <p class="k-title"><strong>品牌与设计</strong></p>
@@ -2328,7 +2536,7 @@ watch(mode, (m) => {
 
       <!-- 输入区：空态首页用中间大框（上面），一旦开始对话/新建才显示底部 composer -->
       <div
-        v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge && mode !== 'channels'"
+        v-if="!(mode === 'inbox' && !inboxStarted) && !current.showBoard && !current.showAgent && !current.showKnowledge && mode !== 'channels' && mode !== 'dms'"
         class="composer"
       >
         <!-- Agent 待办清单：输入框上方；默认折叠摘要，点击展开详情 -->
